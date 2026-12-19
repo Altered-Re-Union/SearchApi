@@ -27,11 +27,15 @@ pub mod disk;
 pub mod http;
 pub mod nonunique;
 pub mod object_store;
+pub(crate) mod sidecar;
 pub mod storage;
 
 pub use archive::TarZstIndexStorage;
 pub use disk::DiskIndexStorage;
-pub use http::{load_app_state_from_http, load_index_from_http, HttpIndexClient};
+pub use http::{
+    load_app_state_from_http, load_bundle_from_http_for_reload, load_index_from_http,
+    HttpIndexClient,
+};
 pub use nonunique::{load_nonunique_index, NonUniqueEffectLine, NonUniqueQueryIndex};
 pub use object_store::{
     load_app_state_from_object_store, load_bundle_from_object_store, load_index_from_object_store,

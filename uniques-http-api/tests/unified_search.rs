@@ -992,6 +992,7 @@ ALIZE,Trial by Frost,L'Epreuve du Givre,,,\n",
         app: std::sync::Arc::new(app_state),
         settings: std::sync::Arc::new(settings),
         nonunique_source: None,
+        reload_source: None,
     };
 
     // 1. /api/v2/effects merges unique (1, 2, 3) and non-unique-only (192, 1001) entries.
@@ -2138,6 +2139,7 @@ FLEETING,Fleeting,Fugace,,,\n",
         app: std::sync::Arc::new(app_state),
         settings: std::sync::Arc::new(settings),
         nonunique_source: None,
+        reload_source: None,
     };
 
     // 1. V-H9: collectorNumber matches -F OOF rare, -H Hero, -T Token, and 5-segment ROC-A-075.

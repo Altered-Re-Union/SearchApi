@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use index_core::artist_credits::ArtistCreditsFile;
@@ -8,7 +8,7 @@ use index_core::family_catalog::FamilyCatalogEntry;
 use crate::collections::CollectionStore;
 use crate::config::{CollectionsSettings, Settings};
 use crate::formats::{load_format_index, FormatIndex};
-use crate::index::{NonUniqueOverlaySource, NonUniqueQueryIndex, UniquesIndex};
+use crate::index::{AnyIndexSource, NonUniqueOverlaySource, NonUniqueQueryIndex, UniquesIndex};
 
 pub use crate::index::QuerySnapshot;
 
@@ -17,19 +17,31 @@ pub struct ServerState {
     pub app: Arc<AppState>,
     pub settings: Arc<Settings>,
     pub nonunique_source: Option<NonUniqueOverlaySource>,
+    pub reload_source: Option<AnyIndexSource>,
 }
 
 /// Axum shared state; holds the loaded index, format filters, and collections.
 pub struct AppState {
     query: RwLock<Arc<QuerySnapshot>>,
+    base_built_at_secs: AtomicU64,
     nonunique_version: AtomicU64,
+    full_reload_lock: tokio::sync::Mutex<()>,
+    full_reload_waiting: AtomicBool,
 }
 
 impl AppState {
     pub(crate) fn new(snapshot: QuerySnapshot) -> Self {
+        let base_built_at_secs = snapshot.effective_built_at_secs();
+        let initial_nu_version = snapshot
+            .nonunique
+            .as_ref()
+            .map_or(0, |nu| nu.built_at_secs);
         Self {
             query: RwLock::new(Arc::new(snapshot)),
-            nonunique_version: AtomicU64::new(0),
+            base_built_at_secs: AtomicU64::new(base_built_at_secs),
+            nonunique_version: AtomicU64::new(initial_nu_version),
+            full_reload_lock: tokio::sync::Mutex::new(()),
+            full_reload_waiting: AtomicBool::new(false),
         }
     }
 
@@ -67,11 +79,25 @@ impl AppState {
     }
 
     pub fn current_built_at_secs(&self) -> u64 {
-        self.snapshot().effective_built_at_secs()
+        self.base_built_at_secs.load(Ordering::Acquire)
     }
 
     pub fn current_nonunique_version(&self) -> u64 {
         self.nonunique_version.load(Ordering::Acquire)
+    }
+
+    pub(crate) async fn lock_full_reload(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.full_reload_lock.lock().await
+    }
+
+    pub(crate) fn try_claim_full_reload_waiter(&self) -> bool {
+        self.full_reload_waiting
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    pub(crate) fn clear_full_reload_waiter(&self) {
+        self.full_reload_waiting.store(false, Ordering::Release);
     }
 
     /// Atomically swap the non-unique index (plus optional families & artist credits) into the
@@ -133,27 +159,46 @@ impl AppState {
         Ok(Some((old_version, version)))
     }
 
-    /// Atomically commit an assembled snapshot under the write lock iff its effective
-    /// `built_at_secs` (`max(unique, nonunique)`) is strictly newer than the currently active
-    /// snapshot.
-    pub(crate) fn commit_assembled_if_newer(&self, snapshot: QuerySnapshot) -> Option<(u64, u64)> {
+    /// Atomically commit an assembled snapshot under the write lock iff its base archive version
+    /// (`base_secs`) is strictly newer than the currently active base archive version. Keeps
+    /// `base_built_at_secs` independent from live non-unique overlay bumps so newer live edits
+    /// cannot starve a full index reload.
+    ///
+    /// Returns `Some((old_base_secs, new_base_secs, needs_overlay_catchup))`, where
+    /// `needs_overlay_catchup` is `true` when a concurrent live non-unique overlay newer than
+    /// `applied_nu_version` committed while the full bundle was being loaded.
+    pub(crate) fn commit_assembled_with_versions(
+        &self,
+        snapshot: QuerySnapshot,
+        base_secs: u64,
+        applied_nu_version: u64,
+    ) -> Option<(u64, u64, bool)> {
         let mut guard = self.query.write().expect("query lock poisoned");
-        let old_secs = guard.effective_built_at_secs();
-        let new_secs = snapshot.effective_built_at_secs();
-        if new_secs > old_secs {
-            let nu_secs = snapshot
-                .nonunique
-                .as_ref()
-                .map(|nu| nu.built_at_secs)
-                .unwrap_or(0);
+        let old_base_secs = self.base_built_at_secs.load(Ordering::Acquire);
+        if base_secs > old_base_secs {
+            let prev_nu = self.nonunique_version.load(Ordering::Acquire);
             *guard = Arc::new(snapshot);
-            if nu_secs > 0 {
-                self.nonunique_version.fetch_max(nu_secs, Ordering::AcqRel);
-            }
-            Some((old_secs, new_secs))
+            self.base_built_at_secs.store(base_secs, Ordering::Release);
+            self.nonunique_version
+                .store(applied_nu_version, Ordering::Release);
+            Some((old_base_secs, base_secs, prev_nu > applied_nu_version))
         } else {
             None
         }
+    }
+
+    /// Atomically commit an assembled snapshot under the write lock iff its effective
+    /// `built_at_secs` (`max(unique, nonunique)`) is strictly newer than the currently active
+    /// base snapshot.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn commit_assembled_if_newer(&self, snapshot: QuerySnapshot) -> Option<(u64, u64)> {
+        let base_secs = snapshot.effective_built_at_secs();
+        let applied_nu_version = snapshot
+            .nonunique
+            .as_ref()
+            .map_or(0, |nu| nu.built_at_secs);
+        self.commit_assembled_with_versions(snapshot, base_secs, applied_nu_version)
+            .map(|(old_secs, new_secs, _)| (old_secs, new_secs))
     }
 
     /// Atomically swap `formats` under the write lock iff the active `index` and `nonunique`
@@ -218,6 +263,7 @@ impl ServerState {
                 artists: ArtistsSettings::default(),
             }),
             nonunique_source: None,
+            reload_source: None,
         }
     }
 }
@@ -346,5 +392,65 @@ mod tests {
             Arc::new(fresh_formats),
         ));
         assert_eq!(state.formats().manifest_versions.get("frontier"), Some(&100));
+    }
+
+    #[test]
+    fn app_state_initializes_nonunique_version_from_embedded_nonunique() {
+        use crate::index::NonUniqueQueryIndex;
+        use index_core::nonunique::{NonUniqueCatalog, NonUniqueManifest};
+
+        let mut nu = NonUniqueQueryIndex::minimal_for_test(NonUniqueCatalog {
+            set: "TEST".to_string(),
+            references: vec![],
+        });
+        nu.built_at_secs = NonUniqueManifest {
+            version: 1,
+            set: "TEST".to_string(),
+            built_at_secs: 55,
+            card_count: 0,
+            source_sets: Some(vec![]),
+        }
+        .built_at_secs;
+
+        let snapshot = QuerySnapshot::from_parts(
+            Arc::new(minimal_index(10)),
+            Some(Arc::new(nu)),
+            Arc::new(BTreeMap::new()),
+            Arc::new(FormatIndex::empty()),
+            CollectionStore::new(&test_collections_settings()),
+        );
+        let state = AppState::new(snapshot);
+        assert_eq!(state.current_built_at_secs(), 55);
+        assert_eq!(state.current_nonunique_version(), 55);
+    }
+
+    #[test]
+    fn commit_assembled_not_blocked_by_newer_nonunique_overlay_and_signals_catchup() {
+        use crate::index::NonUniqueQueryIndex;
+        use index_core::nonunique::NonUniqueCatalog;
+        use std::sync::atomic::Ordering;
+
+        let state = AppState::new(snapshot_with_index(1000));
+        // Simulate a live non-unique overlay at version 1103 having committed before a full build at 1100.
+        state.nonunique_version.store(1103, Ordering::Release);
+        assert_eq!(state.current_built_at_secs(), 1000);
+
+        let mut nu_1100 = NonUniqueQueryIndex::minimal_for_test(NonUniqueCatalog {
+            set: "TEST".to_string(),
+            references: vec![],
+        });
+        nu_1100.built_at_secs = 1100;
+        let full_1100 = QuerySnapshot::from_parts(
+            Arc::new(minimal_index(1100)),
+            Some(Arc::new(nu_1100)),
+            Arc::new(BTreeMap::new()),
+            Arc::new(FormatIndex::empty()),
+            CollectionStore::new(&test_collections_settings()),
+        );
+
+        let res = state.commit_assembled_with_versions(full_1100, 1100, 1100);
+        assert_eq!(res, Some((1000, 1100, true)));
+        assert_eq!(state.current_built_at_secs(), 1100);
+        assert_eq!(state.current_nonunique_version(), 1100);
     }
 }

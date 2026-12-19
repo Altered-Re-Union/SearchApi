@@ -2,12 +2,25 @@ use crate::config::Settings;
 use crate::http::state::AppState;
 use crate::index::QuerySnapshot;
 
+use super::nonunique::{reload_nonunique_inner, NonUniqueOverlaySource};
 use super::source::IndexSource;
 
 pub(super) async fn reload_tick(
     state: &AppState,
     settings: &Settings,
     source: &(impl IndexSource + 'static),
+    nonunique_source: Option<&NonUniqueOverlaySource>,
+) -> anyhow::Result<()> {
+    let reload_guard = state.lock_full_reload().await;
+    reload_tick_locked(state, settings, source, nonunique_source, &reload_guard).await
+}
+
+pub(super) async fn reload_tick_locked(
+    state: &AppState,
+    settings: &Settings,
+    source: &(impl IndexSource + 'static),
+    nonunique_source: Option<&NonUniqueOverlaySource>,
+    _reload_guard: &tokio::sync::MutexGuard<'_, ()>,
 ) -> anyhow::Result<()> {
     let version_source = source.clone();
     let remote_version = tokio::task::spawn_blocking(move || version_source.read_version()).await??;
@@ -22,28 +35,63 @@ pub(super) async fn reload_tick(
     let started = std::time::Instant::now();
 
     let source = source.clone();
+    let nu_source_for_load = nonunique_source.cloned();
     let formats_settings = settings.formats.clone();
     let artists_settings = settings.artists.clone();
     let collections_settings = settings.collections.clone();
-    let snapshot = tokio::task::spawn_blocking(move || {
-        let bundle = source.load_bundle()?;
-        QuerySnapshot::assemble(
+    let (snapshot, base_secs, applied_nu_version) = tokio::task::spawn_blocking(move || {
+        let mut bundle = source.load_bundle()?;
+        let embedded_nu_version = bundle.nonunique.as_ref().map_or(0, |nu| nu.built_at_secs);
+        let base_secs = bundle.index.manifest.built_at_secs.max(embedded_nu_version);
+        let mut applied_nu_version = embedded_nu_version;
+
+        if let Some(nu_src) = nu_source_for_load {
+            match nu_src.load_overlay_if_newer_sync(applied_nu_version) {
+                Ok(Some(overlay)) => {
+                    applied_nu_version = overlay.version;
+                    bundle.nonunique = Some(overlay.nonunique);
+                    if !overlay.families.is_empty() {
+                        bundle.families = overlay.families;
+                    }
+                    if overlay.artist_credits.is_some() {
+                        bundle.artist_credits = overlay.artist_credits;
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    eprintln!(
+                        "index hot-reload nonunique overlay merge skipped ({}): {err:#}",
+                        nu_src.label()
+                    );
+                }
+            }
+        }
+
+        let snapshot = QuerySnapshot::assemble(
             bundle,
             &artists_settings,
             formats_settings.as_ref(),
             &collections_settings,
-        )
+        )?;
+        anyhow::Ok((snapshot, base_secs, applied_nu_version))
     })
     .await??;
 
     let elapsed = started.elapsed();
 
-    match state.commit_assembled_if_newer(snapshot) {
-        Some((old_secs, new_secs)) => {
+    match state.commit_assembled_with_versions(snapshot, base_secs, applied_nu_version) {
+        Some((old_secs, new_secs, needs_overlay_catchup)) => {
             eprintln!(
-                "index hot-reloaded: version {old_secs} -> {new_secs} (loaded in {:.2}s)",
+                "index hot-reloaded: version {old_secs} -> {new_secs} (loaded in {:.2}s, nonunique_version={applied_nu_version})",
                 elapsed.as_secs_f64()
             );
+            if needs_overlay_catchup {
+                if let Some(nu_src) = nonunique_source {
+                    if let Err(err) = reload_nonunique_inner(state, settings, nu_src).await {
+                        eprintln!("nonunique catch-up after full reload failed: {err:#}");
+                    }
+                }
+            }
         }
         None => {
             eprintln!(
@@ -129,7 +177,7 @@ mod tests {
     async fn reload_tick_skips_load_when_version_unchanged() {
         let server = test_server(10);
         let source = FakeIndexSource::new(10, 10);
-        reload_tick(&server.app, &server.settings, &source)
+        reload_tick(&server.app, &server.settings, &source, None)
             .await
             .unwrap();
         assert_eq!(source.load_calls.load(Ordering::SeqCst), 0);
@@ -140,7 +188,7 @@ mod tests {
     async fn reload_tick_swaps_when_remote_version_is_newer() {
         let server = test_server(10);
         let source = FakeIndexSource::new(20, 20);
-        reload_tick(&server.app, &server.settings, &source)
+        reload_tick(&server.app, &server.settings, &source, None)
             .await
             .unwrap();
         assert_eq!(source.load_calls.load(Ordering::SeqCst), 1);
@@ -152,10 +200,66 @@ mod tests {
         let server = test_server(10);
         // Remote manifest claims v20, but the loaded bundle turns out to be v10.
         let source = FakeIndexSource::new(20, 10);
-        reload_tick(&server.app, &server.settings, &source)
+        reload_tick(&server.app, &server.settings, &source, None)
             .await
             .unwrap();
         assert_eq!(source.load_calls.load(Ordering::SeqCst), 1);
         assert_eq!(server.app.current_built_at_secs(), 10);
+    }
+
+    #[tokio::test]
+    async fn reload_tick_merges_newer_nonunique_overlay_from_disk() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("reload_tick_nu_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive_path = dir.join("nonunique.tar.zst");
+
+        // Build a minimal valid nonunique.tar.zst (empty catalog + manifest at built_at_secs=25).
+        {
+            let file = std::fs::File::create(&archive_path).unwrap();
+            let enc = zstd::stream::Encoder::new(file, 1).unwrap();
+            let mut tar = tar::Builder::new(enc);
+            let entries: &[(&str, &[u8])] = &[
+                (
+                    "nonunique/manifest.json",
+                    br#"{"version":1,"set":"TEST","built_at_secs":25,"card_count":0,"source_sets":[]}"#,
+                ),
+                (
+                    "nonunique/catalog.json",
+                    br#"{"set":"TEST","references":[]}"#,
+                ),
+                ("nonunique/prints.json", b"[]"),
+                ("nonunique/cards.bin", b""),
+            ];
+            for (name, payload) in entries {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(payload.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                tar.append_data(&mut header, *name, *payload).unwrap();
+            }
+            let enc = tar.into_inner().unwrap();
+            let mut f = enc.finish().unwrap();
+            f.flush().unwrap();
+        }
+        std::fs::write(
+            dir.join(super::super::nonunique::NONUNIQUE_VERSION_OBJECT),
+            r#"{"version":30,"archive_object":"nonunique.tar.zst"}"#,
+        )
+        .unwrap();
+
+        let server = test_server(10);
+        let source = FakeIndexSource::new(20, 20);
+        let nu_source = NonUniqueOverlaySource::Disk { dir: dir.clone() };
+        reload_tick(&server.app, &server.settings, &source, Some(&nu_source))
+            .await
+            .unwrap();
+
+        // Base archive version stays 20 while the newer overlay (30) is merged into the snapshot.
+        assert_eq!(server.app.current_built_at_secs(), 20);
+        assert_eq!(server.app.current_nonunique_version(), 30);
+        assert!(server.app.snapshot().nonunique.is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

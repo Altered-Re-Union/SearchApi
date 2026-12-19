@@ -5,8 +5,8 @@ use tokio::net::TcpListener;
 use uniques_http_api::{
     app, load_app_state, load_app_state_from_http, load_app_state_from_object_store, load_env,
     load_settings, reload_nonunique_once, spawn_formats_hot_reload, spawn_hot_reload,
-    spawn_nonunique_hot_reload, AnyIndexSource, DiskIndexSource, HttpIndexClient, IndexSourceKind,
-    NonUniqueOverlaySource, ObjectStoreIndexClient, RemoteIndexSource, ServerState,
+    spawn_nonunique_hot_reload, AnyIndexSource, DiskIndexSource, HttpIndexClient, HttpIndexSource,
+    IndexSourceKind, NonUniqueOverlaySource, ObjectStoreIndexClient, RemoteIndexSource, ServerState,
 };
 
 #[tokio::main]
@@ -20,6 +20,7 @@ async fn main() -> anyhow::Result<()> {
         app: Arc::new(app_state),
         settings: Arc::clone(&settings),
         nonunique_source: nonunique_source.clone(),
+        reload_source: reload_source.clone(),
     };
 
     if let Some(ref nu_source) = nonunique_source {
@@ -42,6 +43,7 @@ async fn main() -> anyhow::Result<()> {
                 Arc::clone(&server.app),
                 Arc::clone(&settings),
                 source,
+                nonunique_source.clone(),
                 settings.index.reload.interval_secs()?,
             );
         }
@@ -70,24 +72,19 @@ async fn main() -> anyhow::Result<()> {
 fn load_app_state_and_reload_source(
     settings: &uniques_http_api::Settings,
 ) -> anyhow::Result<(uniques_http_api::AppState, Option<AnyIndexSource>)> {
+    let enable_reload_source = settings.index.reload.enabled || settings.reload_api_key().is_some();
     match settings.index.source {
         IndexSourceKind::Disk | IndexSourceKind::Archive => {
             let path = settings.index_path()?;
-            let reload_source = settings
-                .index
-                .reload
-                .enabled
-                .then(|| AnyIndexSource::Disk(DiskIndexSource::new(path.clone())));
+            let reload_source =
+                enable_reload_source.then(|| AnyIndexSource::Disk(DiskIndexSource::new(path.clone())));
             Ok((load_app_state(settings)?, reload_source))
         }
         IndexSourceKind::ObjectStore => {
             let url = settings.object_store_url()?.to_string();
             let client = ObjectStoreIndexClient::new(&url)
                 .with_context(|| format!("connect to object store at {url}"))?;
-            let reload_source = settings
-                .index
-                .reload
-                .enabled
+            let reload_source = enable_reload_source
                 .then(|| AnyIndexSource::Remote(RemoteIndexSource::new(client.clone())));
             Ok((
                 load_app_state_from_object_store(&client, settings)?,
@@ -95,10 +92,11 @@ fn load_app_state_and_reload_source(
             ))
         }
         IndexSourceKind::Http => {
-            // No hot-reload yet (rejected at config validation time), so no reload source.
             let url = settings.http_index_url()?.to_string();
             let client = HttpIndexClient::new(url);
-            Ok((load_app_state_from_http(&client, settings)?, None))
+            let reload_source = enable_reload_source
+                .then(|| AnyIndexSource::Http(HttpIndexSource::new(client.clone())));
+            Ok((load_app_state_from_http(&client, settings)?, reload_source))
         }
     }
 }

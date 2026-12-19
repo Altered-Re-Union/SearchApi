@@ -1,4 +1,5 @@
 mod disk;
+mod http;
 mod nonunique;
 mod remote;
 mod source;
@@ -12,6 +13,7 @@ use crate::http::state::AppState;
 use tokio::time::MissedTickBehavior;
 
 pub use disk::DiskIndexSource;
+pub use http::HttpIndexSource;
 pub use nonunique::{
     reload_nonunique_once, spawn_nonunique_hot_reload, NonUniqueOverlaySource,
 };
@@ -21,6 +23,7 @@ pub use source::IndexSource;
 #[derive(Clone)]
 pub enum AnyIndexSource {
     Disk(DiskIndexSource),
+    Http(HttpIndexSource),
     Remote(RemoteIndexSource),
 }
 
@@ -28,6 +31,7 @@ impl IndexSource for AnyIndexSource {
     fn read_version(&self) -> anyhow::Result<u64> {
         match self {
             Self::Disk(source) => source.read_version(),
+            Self::Http(source) => source.read_version(),
             Self::Remote(source) => source.read_version(),
         }
     }
@@ -35,15 +39,36 @@ impl IndexSource for AnyIndexSource {
     fn load_bundle(&self) -> anyhow::Result<crate::index::loader::LoadedIndexBundle> {
         match self {
             Self::Disk(source) => source.load_bundle(),
+            Self::Http(source) => source.load_bundle(),
             Self::Remote(source) => source.load_bundle(),
         }
     }
+}
+
+pub async fn reload_full_once(
+    state: &AppState,
+    settings: &Settings,
+    source: &(impl IndexSource + 'static),
+    nonunique_source: Option<&NonUniqueOverlaySource>,
+) -> anyhow::Result<()> {
+    tick::reload_tick(state, settings, source, nonunique_source).await
+}
+
+pub(crate) async fn reload_full_locked(
+    state: &AppState,
+    settings: &Settings,
+    source: &(impl IndexSource + 'static),
+    nonunique_source: Option<&NonUniqueOverlaySource>,
+    reload_guard: &tokio::sync::MutexGuard<'_, ()>,
+) -> anyhow::Result<()> {
+    tick::reload_tick_locked(state, settings, source, nonunique_source, reload_guard).await
 }
 
 pub fn spawn_hot_reload(
     state: Arc<AppState>,
     settings: Arc<Settings>,
     source: impl IndexSource + 'static,
+    nonunique_source: Option<NonUniqueOverlaySource>,
     interval_secs: u64,
 ) {
     tokio::spawn(async move {
@@ -53,7 +78,9 @@ pub fn spawn_hot_reload(
 
         loop {
             interval.tick().await;
-            if let Err(e) = tick::reload_tick(&state, &settings, &source).await {
+            if let Err(e) =
+                tick::reload_tick(&state, &settings, &source, nonunique_source.as_ref()).await
+            {
                 eprintln!("index hot-reload tick failed: {e:#}");
             }
         }

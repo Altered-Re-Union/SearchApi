@@ -179,6 +179,9 @@ fn validate_reload(reload: &ReloadSettings) -> Result<()> {
         (true, None) => bail!(
             "index.reload.interval_secs is required when index.reload.enabled = true"
         ),
+        (true, Some(0)) => bail!(
+            "index.reload.interval_secs must be greater than 0 when index.reload.enabled = true"
+        ),
         (false, Some(_)) => bail!(
             "index.reload.interval_secs must not be set when index.reload.enabled = false"
         ),
@@ -344,9 +347,6 @@ fn validate_settings(settings: &Settings) -> Result<()> {
         }
         IndexSourceKind::Http => {
             settings.http_index_url()?;
-            if settings.index.reload.enabled {
-                bail!("index.reload is not supported yet for index.source = http");
-            }
         }
         IndexSourceKind::Disk | IndexSourceKind::Archive => {
             settings.index_path()?;
@@ -683,15 +683,20 @@ mod tests {
     }
 
     #[test]
-    fn http_source_rejects_reload_enabled() {
-        let toml = http_index_toml(true);
+    fn http_source_allows_reload_enabled() {
+        let toml = format!(
+            "{}\ninterval_secs = 30\n",
+            http_index_toml(true)
+        );
         let settings: Settings = config::Config::builder()
             .add_source(config::File::from_str(&toml, config::FileFormat::Toml))
             .build()
             .unwrap()
             .try_deserialize()
             .unwrap();
-        assert!(validate_settings(&settings).is_err());
+        validate_settings(&settings).expect("http config validates with reload enabled");
+        assert!(settings.index.reload.enabled);
+        assert_eq!(settings.index.reload.interval_secs().unwrap(), 30);
     }
 
     #[test]
@@ -709,6 +714,16 @@ mod tests {
         let reload = ReloadSettings {
             enabled: false,
             interval_secs: Some(60),
+            api_key: None,
+        };
+        assert!(validate_reload(&reload).is_err());
+    }
+
+    #[test]
+    fn reload_interval_zero_rejected_when_enabled() {
+        let reload = ReloadSettings {
+            enabled: true,
+            interval_secs: Some(0),
             api_key: None,
         };
         assert!(validate_reload(&reload).is_err());

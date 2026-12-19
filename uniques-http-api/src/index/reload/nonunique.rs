@@ -1,25 +1,39 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
+use index_core::artist_credits::ArtistCreditsFile;
+use index_core::family_catalog::FamilyCatalogEntry;
 use object_store::path::Path as ObjectPath;
 use object_store::ObjectStore;
-use sha2::{Digest, Sha256};
+use reqwest::StatusCode;
 use tokio::time::MissedTickBehavior;
 
 use crate::config::{IndexSourceKind, Settings};
 use crate::http::state::AppState;
 use crate::index::loader::object_store::IndexVersionSidecar;
+use crate::index::loader::sidecar::{
+    blocking_http_client, safe_archive_name, sibling_base_url, verify_sha256,
+};
 use crate::index::loader::{
-    load_artist_credits_file, load_family_catalog, load_nonunique_index, TarZstIndexStorage,
+    load_artist_credits_file, load_family_catalog, load_nonunique_index, NonUniqueQueryIndex,
+    TarZstIndexStorage,
 };
 
 pub const NONUNIQUE_VERSION_OBJECT: &str = "nonunique_version.json";
 pub const NONUNIQUE_ARCHIVE_OBJECT: &str = "nonunique.tar.zst";
 
 const HTTP_TIMEOUT_SECS: u64 = 60;
+
+pub(crate) struct LoadedNonUniqueOverlay {
+    pub version: u64,
+    pub nonunique: NonUniqueQueryIndex,
+    pub families: BTreeMap<i64, FamilyCatalogEntry>,
+    pub artist_credits: Option<ArtistCreditsFile>,
+}
 
 #[derive(Clone)]
 pub enum NonUniqueOverlaySource {
@@ -101,12 +115,16 @@ impl NonUniqueOverlaySource {
         })
     }
 
-    fn label(&self) -> String {
+    pub(crate) fn label(&self) -> String {
         match self {
             Self::Disk { dir } => dir.join(NONUNIQUE_ARCHIVE_OBJECT).display().to_string(),
             Self::Http { base_url } => format!("{base_url}/{NONUNIQUE_ARCHIVE_OBJECT}"),
             Self::ObjectStore { source_url, .. } => {
-                format!("{}/{}", source_url.trim_end_matches('/'), NONUNIQUE_ARCHIVE_OBJECT)
+                format!(
+                    "{}/{}",
+                    source_url.trim_end_matches('/'),
+                    NONUNIQUE_ARCHIVE_OBJECT
+                )
             }
         }
     }
@@ -118,20 +136,22 @@ impl NonUniqueOverlaySource {
                 if !path.is_file() {
                     return Ok(None);
                 }
-                let bytes = fs::read(&path)
-                    .with_context(|| format!("read {}", path.display()))?;
+                let bytes =
+                    fs::read(&path).with_context(|| format!("read {}", path.display()))?;
                 let sidecar: IndexVersionSidecar = serde_json::from_slice(&bytes)
                     .with_context(|| format!("parse {}", path.display()))?;
                 Ok(Some(sidecar))
             }
             Self::Http { base_url } => {
                 let url = format!("{base_url}/{NONUNIQUE_VERSION_OBJECT}");
-                let client = http_client()?;
+                let client = blocking_http_client(HTTP_TIMEOUT_SECS)?;
                 let resp = client
                     .get(&url)
                     .send()
                     .with_context(|| format!("fetch {url}"))?;
-                if resp.status() == reqwest::StatusCode::NOT_FOUND {
+                let status = resp.status();
+                // Public S3 buckets without ListBucket return 403 for absent keys alongside 404.
+                if status == StatusCode::NOT_FOUND || status == StatusCode::FORBIDDEN {
                     return Ok(None);
                 }
                 let resp = resp
@@ -165,7 +185,8 @@ impl NonUniqueOverlaySource {
     }
 
     fn fetch_archive_bytes_sync(&self, sidecar: &IndexVersionSidecar) -> Result<Vec<u8>> {
-        let archive_name = safe_archive_name(&sidecar.archive_object);
+        let archive_name =
+            safe_archive_name(&sidecar.archive_object).unwrap_or(NONUNIQUE_ARCHIVE_OBJECT);
         let bytes = match self {
             Self::Disk { dir } => {
                 let path = dir.join(archive_name);
@@ -173,7 +194,7 @@ impl NonUniqueOverlaySource {
             }
             Self::Http { base_url } => {
                 let url = format!("{base_url}/{archive_name}");
-                let client = http_client()?;
+                let client = blocking_http_client(HTTP_TIMEOUT_SECS)?;
                 let resp = client
                     .get(&url)
                     .send()
@@ -200,50 +221,36 @@ impl NonUniqueOverlaySource {
         };
 
         if let Some(expected) = sidecar.sha256.as_deref() {
-            verify_sha256(&bytes, expected)?;
+            verify_sha256(&bytes, expected, "nonunique archive")?;
         }
 
         Ok(bytes)
     }
-}
 
-fn sibling_base_url(url: &str) -> String {
-    let trimmed = url.trim_end_matches('/');
-    match trimmed.rsplit_once('/') {
-        Some((parent, _)) => parent.to_string(),
-        None => trimmed.to_string(),
+    pub(crate) fn load_overlay_if_newer_sync(
+        &self,
+        current_version: u64,
+    ) -> Result<Option<LoadedNonUniqueOverlay>> {
+        let Some(sidecar) = self.fetch_version_sync()? else {
+            return Ok(None);
+        };
+        if sidecar.version <= current_version {
+            return Ok(None);
+        }
+        let version = sidecar.version;
+        let bytes = self.fetch_archive_bytes_sync(&sidecar)?;
+        let storage = TarZstIndexStorage::from_bytes(&bytes, &self.label())?;
+        let nonunique = load_nonunique_index(&storage)?
+            .context("nonunique archive does not contain nonunique/ index files")?;
+        let families = load_family_catalog(&storage)?;
+        let artist_credits = load_artist_credits_file(&storage)?;
+        Ok(Some(LoadedNonUniqueOverlay {
+            version,
+            nonunique,
+            families,
+            artist_credits,
+        }))
     }
-}
-
-fn safe_archive_name(raw: &str) -> &str {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.contains("..")
-    {
-        NONUNIQUE_ARCHIVE_OBJECT
-    } else {
-        trimmed
-    }
-}
-
-fn http_client() -> Result<reqwest::blocking::Client> {
-    reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
-        .build()
-        .context("build nonunique overlay http client")
-}
-
-fn verify_sha256(bytes: &[u8], expected_hex: &str) -> Result<()> {
-    let actual: String = Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    if actual != expected_hex.trim().to_ascii_lowercase() {
-        bail!("nonunique archive sha256 mismatch: expected {expected_hex}, got {actual}");
-    }
-    Ok(())
 }
 
 fn block_on<F, T>(fut: F) -> T
@@ -264,48 +271,31 @@ where
     }
 }
 
-/// Check `source` for a newer `nonunique_version.json` and atomically hot-swap the non-unique
-/// index (plus families & artist credits) into `state` without touching the uniques index.
-pub async fn reload_nonunique_once(
-    state: &Arc<AppState>,
-    settings: &Arc<Settings>,
+pub(crate) async fn reload_nonunique_inner(
+    state: &AppState,
+    settings: &Settings,
     source: &NonUniqueOverlaySource,
 ) -> Result<Option<(u64, u64)>> {
     let current = state.current_nonunique_version();
+    let started = std::time::Instant::now();
     let src = source.clone();
-    let sidecar = tokio::task::spawn_blocking(move || src.fetch_version_sync()).await??;
-    let Some(sidecar) = sidecar else {
+    let Some(overlay) =
+        tokio::task::spawn_blocking(move || src.load_overlay_if_newer_sync(current)).await??
+    else {
         return Ok(None);
     };
-    if sidecar.version <= current {
-        return Ok(None);
-    }
 
     eprintln!(
-        "nonunique hot-reload starting: version {current} -> {} ({})",
-        sidecar.version,
+        "nonunique hot-reload applying: version {current} -> {} ({})",
+        overlay.version,
         source.label()
     );
-    let started = std::time::Instant::now();
-
-    let src = source.clone();
-    let version = sidecar.version;
-    let (nonunique, families, artist_credits) = tokio::task::spawn_blocking(move || {
-        let bytes = src.fetch_archive_bytes_sync(&sidecar)?;
-        let storage = TarZstIndexStorage::from_bytes(&bytes, &src.label())?;
-        let nonunique = load_nonunique_index(&storage)?
-            .context("nonunique archive does not contain nonunique/ index files")?;
-        let families = load_family_catalog(&storage)?;
-        let artist_credits = load_artist_credits_file(&storage)?;
-        anyhow::Ok((nonunique, families, artist_credits))
-    })
-    .await??;
 
     let result = state.commit_nonunique_if_newer(
-        version,
-        nonunique,
-        (!families.is_empty()).then_some(families),
-        artist_credits,
+        overlay.version,
+        overlay.nonunique,
+        (!overlay.families.is_empty()).then_some(overlay.families),
+        overlay.artist_credits,
         settings,
     )?;
 
@@ -316,6 +306,16 @@ pub async fn reload_nonunique_once(
         );
     }
     Ok(result)
+}
+
+/// Check `source` for a newer `nonunique_version.json` and atomically hot-swap the non-unique
+/// index (plus families & artist credits) into `state` without touching the uniques index.
+pub async fn reload_nonunique_once(
+    state: &Arc<AppState>,
+    settings: &Arc<Settings>,
+    source: &NonUniqueOverlaySource,
+) -> Result<Option<(u64, u64)>> {
+    reload_nonunique_inner(state, settings, source).await
 }
 
 pub fn spawn_nonunique_hot_reload(
@@ -343,18 +343,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sibling_base_url_strips_archive_filename() {
-        assert_eq!(
-            sibling_base_url("https://bucket.example/search/full_index.tar.zst"),
-            "https://bucket.example/search"
-        );
-        assert_eq!(
-            sibling_base_url("https://bucket.example/search/"),
-            "https://bucket.example"
-        );
-    }
-
-    #[test]
     fn disk_source_returns_none_when_version_file_absent() {
         let dir = PathBuf::from(std::env::temp_dir()).join("nonunique-missing-dir-test");
         let src = NonUniqueOverlaySource::Disk { dir };
@@ -362,32 +350,9 @@ mod tests {
     }
 
     #[test]
-    fn safe_archive_name_rejects_path_traversal() {
-        assert_eq!(safe_archive_name("nonunique.tar.zst"), "nonunique.tar.zst");
-        assert_eq!(
-            safe_archive_name("../secret.tar.zst"),
-            NONUNIQUE_ARCHIVE_OBJECT
-        );
-        assert_eq!(
-            safe_archive_name("sub/nonunique.tar.zst"),
-            NONUNIQUE_ARCHIVE_OBJECT
-        );
-    }
-
-    #[test]
-    fn verify_sha256_accepts_matching_and_rejects_mismatch() {
-        let data = b"hello altered";
-        let digest: String = Sha256::digest(data)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        verify_sha256(data, &digest).unwrap();
-        assert!(verify_sha256(data, "0000").is_err());
-    }
-
-    #[test]
     fn disk_source_reads_valid_version_sidecar() {
-        let dir = std::env::temp_dir().join(format!("nonunique_sidecar_test_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("nonunique_sidecar_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(
@@ -401,5 +366,29 @@ mod tests {
         assert_eq!(sidecar.version, 42);
         assert_eq!(sidecar.archive_object, "nonunique.tar.zst");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn http_source_treats_403_as_missing_sidecar() {
+        let app = axum::Router::new().route(
+            "/search/nonunique_version.json",
+            axum::routing::get(|| async { StatusCode::FORBIDDEN }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let src = NonUniqueOverlaySource::Http {
+            base_url: format!("http://{addr}/search"),
+        };
+        let res = tokio::task::spawn_blocking(move || src.fetch_version_sync())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(res.is_none());
+
+        server.abort();
     }
 }

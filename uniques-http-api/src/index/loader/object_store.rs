@@ -1,13 +1,13 @@
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use object_store::path::Path as ObjectPath;
 use object_store::{GetOptions, ObjectStore};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::archive::TarZstIndexStorage;
+use super::sidecar::verify_sha256;
 
 pub const VERSION_OBJECT: &str = "version.json";
 pub const ARCHIVE_OBJECT: &str = "full_index.tar.zst";
@@ -142,7 +142,7 @@ impl ObjectStoreIndexClient {
             .to_vec();
 
         if let Some(expected) = sidecar.sha256.as_deref() {
-            verify_sha256(&bytes, expected)?;
+            verify_sha256(&bytes, expected, "archive")?;
         }
 
         Ok(bytes)
@@ -198,19 +198,6 @@ pub fn load_app_state_from_object_store(
 
     let bundle = load_bundle_from_object_store(client)?;
     build_app_state(bundle, settings)
-}
-
-fn verify_sha256(bytes: &[u8], expected: &str) -> Result<()> {
-    let digest = Sha256::digest(bytes);
-    let actual = hex_encode(&digest);
-    if actual != expected.to_ascii_lowercase() {
-        bail!("archive sha256 mismatch: expected {expected}, got {actual}");
-    }
-    Ok(())
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn block_on<F: Future>(future: F) -> F::Output {

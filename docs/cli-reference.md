@@ -242,8 +242,8 @@ cargo run -p uniques-http-api --release
 | `index.source` | `INDEX__SOURCE` | `"disk"` | One of `"disk"`, `"archive"`, `"object_store"`, `"http"` |
 | `index.path` | `INDEX__PATH` | `"./build/full_index.tar.zst"` | Local `.tar.zst` archive or unpacked index directory (required for `disk` / `archive`) |
 | `index.object_store.url` | `INDEX__OBJECT_STORE__URL` | `""` | Cloud store prefix URL (`gs://...`) holding `version.json` + `full_index.tar.zst` (required for `object_store`; default builds compile only `object_store`'s `"gcp"` feature — authenticated `s3://...` requires enabling `"aws"` in `uniques-http-api/Cargo.toml`, or use `index.source = "http"` for public HTTPS archives) |
-| `index.http.url` | `INDEX__HTTP__URL` | `""` | Direct unauthenticated URL to a `full_index.tar.zst` archive (required for `http`) |
-| `index.reload.enabled` | `INDEX__RELOAD__ENABLED` | `false` | Enable background index hot-reload (`disk`, `archive`, `object_store`; rejected for `http`) |
+| `index.http.url` | `INDEX__HTTP__URL` | `""` | Direct unauthenticated URL to a `full_index.tar.zst` archive (required for `http`; hot-reload polls sibling `version.json` with ETag / `sha256` verification) |
+| `index.reload.enabled` | `INDEX__RELOAD__ENABLED` | `false` | Enable background index hot-reload (`disk`, `archive`, `object_store`, `http`) |
 | `index.reload.interval_secs` | `INDEX__RELOAD__INTERVAL_SECS` | unset | Poll interval in seconds (required when `index.reload.enabled = true`, forbidden when `false`) |
 | `cards.max_post_payload_bytes` | `CARDS__MAX_POST_PAYLOAD_BYTES` | `0` | Max body size for `POST /api/v2/cards`, `/api/v2/search`, `/api/v2/search/facets` (`0` = Axum's 2 MiB default) |
 | `collections.max_memory_bytes` | `COLLECTIONS__MAX_MEMORY_BYTES` | `32000000` | Max RAM budget (`> 0`) for the `POST /api/v2/collection/{id}` `mini_moka` cache |

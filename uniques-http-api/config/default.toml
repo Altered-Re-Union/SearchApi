@@ -14,7 +14,8 @@ path = "./build/full_index.tar.zst"
 enabled = false
 
 # Or fetch the archive from a plain, unauthenticated URL (no cloud SDK, no
-# credentials -- just a GET). No hot-reload yet for this source.
+# credentials -- just a GET). Hot-reload polls the sibling `version.json`
+# when `[index.reload] enabled = true` (verifying `sha256` before swap).
 # [index]
 # source = "http"
 # [index.http]
