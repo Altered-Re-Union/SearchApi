@@ -687,6 +687,12 @@ struct NonUniquePrintRow {
     artist_id: Option<i64>,
     #[serde(rename = "CollectorNumberFormatted", default)]
     collector_number_formatted: String,
+    #[serde(
+        rename = "IsPublic",
+        default = "default_csv_true",
+        deserialize_with = "deserialize_csv_bool_default_true"
+    )]
+    is_public: bool,
     #[serde(rename = "IsSerialized")]
     is_serialized: u8,
     #[serde(rename = "IsBanned")]
@@ -711,6 +717,24 @@ struct NonUniquePrintRow {
     permanent: String,
     #[serde(rename = "RESERVE", default)]
     reserve: String,
+}
+
+fn default_csv_true() -> bool {
+    true
+}
+
+fn deserialize_csv_bool_default_true<'de, D>(deserializer: D) -> std::result::Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = String::deserialize(deserializer)?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "1" | "true" => Ok(true),
+        "0" | "false" => Ok(false),
+        other => Err(serde::de::Error::custom(format!(
+            "invalid boolean value '{other}'"
+        ))),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1050,7 +1074,7 @@ fn load_nonunique_prints_with_refs(
 
     let mut out: Vec<NonUniquePrintRecord> = rows
         .into_iter()
-        .filter(|row| !row.reference.contains("FOILER"))
+        .filter(|row| row.is_public && !row.reference.contains("FOILER"))
         .map(|row| {
             let effects = effect_rows_by_print
                 .get(&row.id)
@@ -1867,9 +1891,10 @@ FLEETING,Fleeting,Fugace,,,\n",
         .unwrap();
         fs::write(
             set_dir.join("NonUniquePrints.csv"),
-            "Id,Reference,CardFamilyId,SetReference,FactionReference,RarityReference,ProductReference,IsSerialized,ArtistId,CollectorNumberFormatted,MAIN_COST,RECALL_COST,MOUNTAIN_POWER,OCEAN_POWER,FOREST_POWER,PERMANENT,RESERVE,IsBanned,IsErrated,IsSuspended\n\
-1,ALT_CORE_B_OR_31_C,1,CORE,OR,C,B,0,1,BTG-186-T-EN,0,0,1,1,1,,,0,0,0\n\
-2,ALT_CORE_B_LY_49_C,2,CORE,LY,C,B,0,1,BTG-049-C-EN,2,2,2,2,2,,,0,0,0\n",
+            "Id,Reference,CardFamilyId,SetReference,FactionReference,RarityReference,ProductReference,IsSerialized,ArtistId,CollectorNumberFormatted,IsPublic,MAIN_COST,RECALL_COST,MOUNTAIN_POWER,OCEAN_POWER,FOREST_POWER,PERMANENT,RESERVE,IsBanned,IsErrated,IsSuspended\n\
+1,ALT_CORE_B_OR_31_C,1,CORE,OR,C,B,0,1,BTG-186-T-EN,1,0,0,1,1,1,,,0,0,0\n\
+2,ALT_CORE_B_LY_49_C,2,CORE,LY,C,B,0,1,BTG-049-C-EN,,2,2,2,2,2,,,0,0,0\n\
+3,ALT_CORE_A_LY_49_C,2,CORE,LY,C,A,0,1,BTG-049-A-EN,0,2,2,2,2,2,,,0,0,0\n",
         )
         .unwrap();
         fs::write(
@@ -1893,6 +1918,8 @@ FLEETING,Fleeting,Fugace,,,\n",
 
         let prints: Vec<NonUniquePrintMeta> =
             serde_json::from_str(&fs::read_to_string(nu_dir.join("prints.json")).unwrap()).unwrap();
+        assert_eq!(prints.len(), 2, "unpublished (IsPublic=0) print must be excluded while IsPublic=1 and blank stay included");
+        assert!(!prints.iter().any(|p| p.reference == "ALT_CORE_A_LY_49_C"));
         assert!(prints[1].main_effect.is_empty());
         assert_eq!(
             prints[1].echo_effect.get("fr_FR").map(String::as_str),
