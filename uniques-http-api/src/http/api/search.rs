@@ -33,6 +33,9 @@ use crate::http::api::cards::parse::{
 };
 use crate::http::api::error::{bad_request, map_query_error, require_snapshot, ApiResult};
 use crate::http::ServerState;
+use crate::index::filters::{
+    dedupe_trimmed, normalize_card_types, normalize_factions, normalize_rarities,
+};
 use crate::index::loader::{faction_sort_rank, normalize_name_for_search, set_release_rank};
 use crate::index::{
     search_bitmaps, KeywordMode, KindFilter, NonUniqueQueryIndex, QuerySnapshot, SearchRequest,
@@ -1038,46 +1041,25 @@ fn collect_multi_values(params: &QueryMultiMap, keys: &[&str]) -> Vec<String> {
 }
 
 fn parse_factions_str(params: &QueryMultiMap) -> ApiResult<Vec<String>> {
-    let mut out = Vec::new();
-    for v in collect_multi_values(params, &["faction[]", "faction", "factions[]", "factions"]) {
-        let upper = v.to_ascii_uppercase();
-        if !matches!(upper.as_str(), "AX" | "BR" | "LY" | "MU" | "OR" | "YZ" | "NE") {
-            return Err(bad_request(format!("unknown faction '{v}'")));
-        }
-        if !out.contains(&upper) {
-            out.push(upper);
-        }
-    }
-    Ok(out)
+    normalize_factions(collect_multi_values(
+        params,
+        &["faction[]", "faction", "factions[]", "factions"],
+    ))
+    .map_err(map_query_error)
 }
 
 fn parse_all_sets(params: &QueryMultiMap) -> ApiResult<Vec<String>> {
-    let mut out = parse_sets(params)?;
-    for s in collect_multi_values(params, &["cardSet[]", "cardSet", "edition[]", "edition"]) {
-        let upper = s.trim().to_ascii_uppercase();
-        if !upper.is_empty() && !out.iter().any(|existing| existing.eq_ignore_ascii_case(&upper)) {
-            out.push(upper);
-        }
-    }
-    Ok(out)
+    let mut all = parse_sets(params)?;
+    all.extend(collect_multi_values(
+        params,
+        &["cardSet[]", "cardSet", "edition[]", "edition"],
+    ));
+    Ok(dedupe_trimmed(&all, true))
 }
 
 fn parse_rarities(params: &QueryMultiMap) -> ApiResult<Vec<String>> {
-    let mut out = Vec::new();
-    for v in collect_multi_values(params, &["rarity[]", "rarity"]) {
-        let code = match v.to_ascii_uppercase().as_str() {
-            "C" | "COMMON" => "C",
-            "R" | "RARE" => "R",
-            "E" | "EXALTED" => "E",
-            "U" | "UNIQUE" => "U",
-            _ => return Err(bad_request(format!("unknown rarity '{v}'"))),
-        }
-        .to_string();
-        if !out.contains(&code) {
-            out.push(code);
-        }
-    }
-    Ok(out)
+    normalize_rarities(collect_multi_values(params, &["rarity[]", "rarity"]))
+        .map_err(map_query_error)
 }
 
 fn compute_next_cursor(
@@ -1099,8 +1081,7 @@ fn compute_next_cursor(
 /// `alteredcore-website`'s `card-filters.ts` / `altered.json` contract); callers wanting
 /// Expedition Permanents pass `EXPEDITION_PERMANENT` explicitly.
 fn parse_card_types(params: &QueryMultiMap) -> Vec<String> {
-    let mut out = Vec::new();
-    for v in collect_multi_values(
+    normalize_card_types(collect_multi_values(
         params,
         &[
             "cardType[]",
@@ -1110,16 +1091,7 @@ fn parse_card_types(params: &QueryMultiMap) -> Vec<String> {
             "cardTypes[]",
             "cardTypes",
         ],
-    ) {
-        let upper = match v.to_ascii_uppercase().as_str() {
-            "PERMANENT" => "LANDMARK_PERMANENT".to_string(),
-            other => other.to_string(),
-        };
-        if !out.contains(&upper) {
-            out.push(upper);
-        }
-    }
-    out
+    ))
 }
 
 fn parse_keywords(params: &QueryMultiMap) -> Vec<String> {

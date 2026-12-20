@@ -19,13 +19,14 @@ pub use reload::RemoteIndexSource;
 pub use reload::{
     build_index_source, build_reload_source, load_initial_snapshot, load_snapshot_from_settings,
     reload_full_once, reload_nonunique_once, spawn_hot_reload, spawn_nonunique_hot_reload,
-    AnyIndexSource, DiskIndexSource, HttpIndexSource, NonUniqueOverlaySource,
+    AnyIndexSource, DiskIndexSource, HttpIndexSource, HttpNonUniqueSource, NonUniqueOverlaySource,
 };
-pub(crate) use reload::reload_full_locked;
+pub(crate) use reload::{reload_full_locked, spawn_hot_reload_task, spawn_nonunique_hot_reload_task};
 pub use query::{KindFilter, QueryError};
 pub use snapshot::{CardLookupError, CardSearchFilter, CardSearchResult, QuerySnapshot};
 pub use unified_effects::UnifiedEffectIndex;
 pub use uniques_index::{CardResolveError, UniquesIndex};
+pub(crate) use query::filters;
 pub(crate) use query::{
     build_bitmap, card_v2_from_index, cards_from_indices, combine_effect_bitmaps,
     enrich_unique_card_v2, evaluate_cost_predicate, families_from_bitmap, nonunique_card_v2,

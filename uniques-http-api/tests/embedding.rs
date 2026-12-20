@@ -255,6 +255,75 @@ async fn api_router_serves_v2_without_cors_or_healthz_or_internal_reload() {
 }
 
 #[tokio::test]
+async fn api_router_with_cors_layer_sets_expected_cors_headers() {
+    let server = ready_server();
+    let permissive = api_router(server.clone()).layer(uniques_http_api::http::cors_layer(
+        &server.settings.http,
+    ));
+    let ok = permissive
+        .oneshot(
+            Request::builder()
+                .uri("/api/v2/search")
+                .header(header::ORIGIN, "https://example.com")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+    assert_eq!(
+        ok.headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("*")
+    );
+
+    let mut restricted_server = ready_server();
+    let mut settings = (*restricted_server.settings).clone();
+    settings.http.cors_allowed_origins = vec!["https://alteredcore.com".to_string()];
+    restricted_server.settings = Arc::new(settings);
+    let restricted = api_router(restricted_server.clone()).layer(
+        uniques_http_api::http::cors_layer(&restricted_server.settings.http),
+    );
+
+    let allowed = restricted
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v2/search")
+                .header(header::ORIGIN, "https://alteredcore.com")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(allowed.status(), StatusCode::OK);
+    assert_eq!(
+        allowed
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("https://alteredcore.com")
+    );
+
+    let disallowed = restricted
+        .oneshot(
+            Request::builder()
+                .uri("/api/v2/search")
+                .header(header::ORIGIN, "https://evil.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(disallowed.status(), StatusCode::OK);
+    assert!(disallowed
+        .headers()
+        .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+        .is_none());
+}
+
+#[tokio::test]
 async fn internal_reload_router_serves_only_internal_reload() {
     let router = internal_reload_router(ready_server());
 

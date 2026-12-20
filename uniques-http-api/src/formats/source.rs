@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use crate::config::FormatsSourceConfig;
+use crate::index::loader::sidecar::BlockingHttpClient;
+
+pub(crate) const FORMATS_HTTP_TIMEOUT_SECS: u64 = 30;
 
 #[derive(Debug, Clone)]
 pub struct DiskFormatsSource {
@@ -20,17 +23,30 @@ impl DiskFormatsSource {
 #[derive(Debug, Clone)]
 pub struct HttpFormatsSource {
     manifest_url: String,
+    client: BlockingHttpClient,
 }
 
 impl HttpFormatsSource {
     pub fn new(manifest_url: impl Into<String>) -> Self {
+        Self::with_client(manifest_url, BlockingHttpClient::new(FORMATS_HTTP_TIMEOUT_SECS))
+    }
+
+    pub(crate) fn with_client(
+        manifest_url: impl Into<String>,
+        client: BlockingHttpClient,
+    ) -> Self {
         Self {
             manifest_url: manifest_url.into(),
+            client,
         }
     }
 
     pub fn manifest_url(&self) -> &str {
         &self.manifest_url
+    }
+
+    pub(crate) fn http_client(&self) -> &BlockingHttpClient {
+        &self.client
     }
 
     /// URL for a manifest entry's `path`, resolved against the manifest's own URL
@@ -53,6 +69,21 @@ impl FormatsSource {
             FormatsSourceConfig::Disk { path } => Self::Disk(DiskFormatsSource::new(path.clone())),
             FormatsSourceConfig::Http { manifest_url } => {
                 Self::Http(HttpFormatsSource::new(manifest_url.clone()))
+            }
+        }
+    }
+
+    pub(crate) fn from_config_with_client(
+        cfg: &FormatsSourceConfig,
+        client: &BlockingHttpClient,
+    ) -> Self {
+        match cfg {
+            FormatsSourceConfig::Disk { path } => Self::Disk(DiskFormatsSource::new(path.clone())),
+            FormatsSourceConfig::Http { manifest_url } => {
+                Self::Http(HttpFormatsSource::with_client(
+                    manifest_url.clone(),
+                    client.clone(),
+                ))
             }
         }
     }

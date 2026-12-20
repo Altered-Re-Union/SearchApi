@@ -6,11 +6,15 @@ use index_core::family_catalog::FamilyCatalogEntry;
 
 use crate::collections::CollectionStore;
 use crate::config::{ArtistsSettings, CollectionsSettings, FormatsSettings};
-use crate::formats::{load_format_index, FormatIndex, FormatLoadStatus};
+use crate::formats::{load_format_index, FormatIndex, FormatResolveError};
 use crate::http::api::cards::models::{
     CardV2, CardsSort, CostPredicate, CostRelation, EffectCombineMode,
 };
 use crate::http::api::search::{select_page, PickedCard};
+use crate::index::filters::{
+    dedupe_trimmed, normalize_card_types, normalize_factions, normalize_opt_text_query,
+    normalize_rarities, validate_format_filter,
+};
 use crate::index::{
     card_v2_from_index, enrich_unique_card_v2, nonunique_card_v2, search_bitmaps,
     subtype_names_from_index, CardResolveError, KeywordMode, KindFilter, NonUniqueQueryIndex,
@@ -98,6 +102,7 @@ pub struct QuerySnapshot {
     /// Shared family name/type/subtypes, by `CardFamilyId` — empty when `families.json` is absent.
     pub families: Arc<BTreeMap<i64, FamilyCatalogEntry>>,
     pub formats: Arc<FormatIndex>,
+    pub(crate) formats_enabled: bool,
     pub collections: CollectionStore,
     /// Deep unified effect index (canonical `idGd` types, pre-canonicalized non-unique per-line
     /// bitmaps, pre-serialized `/api/v2/effects` body, and reachability).
@@ -129,6 +134,7 @@ impl QuerySnapshot {
                 index.bind_effect_text_keywords(&nu.keywords_i18n);
             }
         }
+        let formats_enabled = formats_settings.is_some_and(|f| f.is_enabled());
         let formats = match formats_settings.filter(|f| f.is_enabled()) {
             Some(settings) => Arc::new(load_format_index(&index, nonunique.as_ref(), settings)),
             None => Arc::new(FormatIndex::empty()),
@@ -138,6 +144,7 @@ impl QuerySnapshot {
             nonunique.map(Arc::new),
             Arc::new(families),
             formats,
+            formats_enabled,
             CollectionStore::new(collections_settings),
         ))
     }
@@ -149,6 +156,7 @@ impl QuerySnapshot {
         nonunique: Option<Arc<NonUniqueQueryIndex>>,
         families: Arc<BTreeMap<i64, FamilyCatalogEntry>>,
         formats: Arc<FormatIndex>,
+        formats_enabled: bool,
         collections: CollectionStore,
     ) -> Self {
         let effects = Arc::new(UnifiedEffectIndex::build(index.as_ref(), nonunique.as_deref()));
@@ -167,6 +175,7 @@ impl QuerySnapshot {
             nonunique,
             families,
             formats,
+            formats_enabled,
             collections,
             effects,
             subtype_names,
@@ -257,7 +266,16 @@ impl QuerySnapshot {
         &self,
         filter: &CardSearchFilter,
     ) -> std::result::Result<CardSearchResult, QueryError> {
-        let req = self.build_search_request(filter)?;
+        let normalized_refs = dedupe_trimmed(&filter.refs, false);
+        self.search_cards_with_refs(filter, normalized_refs)
+    }
+
+    fn search_cards_with_refs(
+        &self,
+        filter: &CardSearchFilter,
+        normalized_refs: Vec<String>,
+    ) -> std::result::Result<CardSearchResult, QueryError> {
+        let req = self.build_search_request(filter, normalized_refs)?;
         let (unique_bitmap, nonunique_bitmap) = search_bitmaps(self, &req)?;
         let total = unique_bitmap.len() + nonunique_bitmap.len();
         let remaining = total.saturating_sub(filter.offset as u64);
@@ -314,9 +332,9 @@ impl QuerySnapshot {
         if normalized_refs.is_empty() {
             return Ok(Vec::new());
         }
-        let mut scoped = filter.clone();
-        scoped.refs = normalized_refs;
-        Ok(self.search_cards(&scoped)?.cards)
+        Ok(self
+            .search_cards_with_refs(filter, normalized_refs)?
+            .cards)
     }
 
     /// Hydrate a batch of Unique and/or non-Unique card references directly in memory (replacement
@@ -331,79 +349,27 @@ impl QuerySnapshot {
     fn build_search_request(
         &self,
         filter: &CardSearchFilter,
+        normalized_refs: Vec<String>,
     ) -> std::result::Result<SearchRequest, QueryError> {
-        let mut factions = Vec::new();
-        for raw in &filter.factions {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let upper = trimmed.to_ascii_uppercase();
-            if !matches!(upper.as_str(), "AX" | "BR" | "LY" | "MU" | "OR" | "YZ" | "NE") {
-                return Err(QueryError::invalid(format!("unknown faction '{raw}'")));
-            }
-            if !factions.contains(&upper) {
-                factions.push(upper);
-            }
-        }
+        let factions = normalize_factions(&filter.factions)?;
+        let rarities = normalize_rarities(&filter.rarities)?;
+        let card_types = normalize_card_types(&filter.card_types);
 
-        let mut rarities = Vec::new();
-        for raw in &filter.rarities {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let code = match trimmed.to_ascii_uppercase().as_str() {
-                "C" | "COMMON" => "C",
-                "R" | "RARE" => "R",
-                "E" | "EXALTED" => "E",
-                "U" | "UNIQUE" => "U",
-                _ => return Err(QueryError::invalid(format!("unknown rarity '{raw}'"))),
-            }
-            .to_string();
-            if !rarities.contains(&code) {
-                rarities.push(code);
-            }
-        }
+        let format = validate_format_filter(
+            filter.format.as_deref(),
+            self.formats_enabled,
+            &self.formats,
+        )
+        .map_err(|err| match err {
+            FormatResolveError::Unknown(id) => QueryError::invalid(format!("unknown format '{id}'")),
+            FormatResolveError::Failed => QueryError::invalid(format!(
+                "format '{}' failed to load",
+                filter.format.as_deref().unwrap_or_default().trim()
+            )),
+        })?;
 
-        let mut card_types = Vec::new();
-        for raw in &filter.card_types {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let upper = match trimmed.to_ascii_uppercase().as_str() {
-                "PERMANENT" => "LANDMARK_PERMANENT".to_string(),
-                other => other.to_string(),
-            };
-            if !card_types.contains(&upper) {
-                card_types.push(upper);
-            }
-        }
-
-        let format = match filter.format.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            None => None,
-            Some(id) => match self.formats.get(id).map(|f| &f.status) {
-                Some(FormatLoadStatus::Ready { .. }) => Some(id.to_string()),
-                Some(FormatLoadStatus::Failed) => {
-                    return Err(QueryError::invalid(format!("format '{id}' failed to load")));
-                }
-                None => return Err(QueryError::invalid(format!("unknown format '{id}'"))),
-            },
-        };
-
-        let name = filter
-            .name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let q = filter
-            .q
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+        let name = normalize_opt_text_query("name", filter.name.as_deref())?;
+        let q = normalize_opt_text_query("q", filter.q.as_deref())?;
 
         Ok(SearchRequest {
             q,
@@ -438,7 +404,7 @@ impl QuerySnapshot {
             has_zero_power: false,
             out_of_faction: None,
             artists: Vec::new(),
-            refs: dedupe_trimmed(&filter.refs, false),
+            refs: normalized_refs,
             collector_numbers: dedupe_trimmed(&filter.collector_numbers, false),
             format,
             collection: None,
@@ -527,25 +493,6 @@ impl QuerySnapshot {
     }
 }
 
-fn dedupe_trimmed(values: &[String], uppercase: bool) -> Vec<String> {
-    let mut out = Vec::new();
-    for raw in values {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let val = if uppercase {
-            trimmed.to_ascii_uppercase()
-        } else {
-            trimmed.to_string()
-        };
-        if !out.contains(&val) {
-            out.push(val);
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -553,6 +500,8 @@ mod tests {
     use roaring::RoaringBitmap;
 
     use crate::config::CollectionsSettings;
+    use crate::formats::{FormatLoadStatus, LoadedFormat};
+    use crate::index::filters::MAX_TEXT_QUERY_CHARS;
 
     fn test_collections_settings() -> CollectionsSettings {
         CollectionsSettings {
@@ -618,6 +567,7 @@ mod tests {
             None,
             Arc::new(BTreeMap::new()),
             Arc::new(FormatIndex::empty()),
+            false,
             CollectionStore::new(&test_collections_settings()),
         );
 
@@ -640,5 +590,54 @@ mod tests {
         assert!(page3.unique_prints.is_empty());
 
         assert!(snapshot.family_page(999, 1, 10).is_none());
+    }
+
+    #[test]
+    fn search_cards_enforces_text_query_limits_and_formats_enabled() {
+        let catalog = Catalog {
+            set: "TEST".to_string(),
+            faction_order: vec![],
+            families: vec![],
+            total_bit_span: 0,
+        };
+        let index = UniquesIndex::minimal_for_test(catalog, 1);
+        let mut formats = FormatIndex::empty();
+        formats.by_id.insert(
+            "frontier".to_string(),
+            LoadedFormat {
+                id: "frontier".to_string(),
+                status: FormatLoadStatus::Ready {
+                    negated: false,
+                    bitmap: RoaringBitmap::new(),
+                    nonunique_bitmap: RoaringBitmap::new(),
+                    allow_all_nonuniques: true,
+                    nonunique_excluded: RoaringBitmap::new(),
+                },
+            },
+        );
+        let snapshot_disabled = QuerySnapshot::from_parts(
+            Arc::new(index),
+            None,
+            Arc::new(BTreeMap::new()),
+            Arc::new(formats),
+            false,
+            CollectionStore::new(&test_collections_settings()),
+        );
+
+        let err = snapshot_disabled
+            .search_cards(&CardSearchFilter {
+                format: Some("frontier".to_string()),
+                ..CardSearchFilter::default()
+            })
+            .unwrap_err();
+        assert!(err.message().contains("unknown format 'frontier'"));
+
+        let err = snapshot_disabled
+            .search_cards(&CardSearchFilter {
+                q: Some("x".repeat(MAX_TEXT_QUERY_CHARS + 1)),
+                ..CardSearchFilter::default()
+            })
+            .unwrap_err();
+        assert!(err.message().contains("exceeds maximum length"));
     }
 }

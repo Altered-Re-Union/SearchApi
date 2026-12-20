@@ -1,26 +1,28 @@
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use super::archive::TarZstIndexStorage;
+use super::cache::{
+    commit_content_hashed_archive, prune_superseded_archives, remove_file_if_exists,
+    stream_get_to_temp, write_file_atomic, ConditionalStream, StreamedFile,
+};
 use super::load_uniques_index_from;
 use super::sidecar::{
-    blocking_http_client, safe_archive_name, sha256_hex, sibling_base_url, verify_file_sha256,
-    verify_sha256, IndexVersionSidecar, ARCHIVE_OBJECT, VERSION_OBJECT,
+    safe_archive_name, sibling_base_url, verify_digest_hex, verify_file_sha256, verify_sha256,
+    BlockingHttpClient, IndexVersionSidecar, ARCHIVE_OBJECT, VERSION_OBJECT,
 };
 use crate::index::UniquesIndex;
 
 const HTTP_TIMEOUT_SECS: u64 = 120;
 const VERSION_TIMEOUT_SECS: u64 = 30;
 const CACHE_META_FILE: &str = "cache_meta.json";
-
-static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+const ARCHIVE_STEM: &str = "full_index";
 
 #[derive(Debug, Clone)]
 struct CachedVersion {
@@ -33,6 +35,8 @@ struct HttpDiskCacheMeta {
     url: String,
     archive_url: String,
     #[serde(default)]
+    archive_file: Option<String>,
+    #[serde(default)]
     sidecar: Option<IndexVersionSidecar>,
     #[serde(default)]
     version_etag: Option<String>,
@@ -41,38 +45,60 @@ struct HttpDiskCacheMeta {
     sha256: String,
 }
 
-enum ConditionalBytes {
-    NotModified,
-    Fetched {
-        bytes: Vec<u8>,
-        etag: Option<String>,
+struct PendingCacheCommit {
+    dir: PathBuf,
+    archive_url: String,
+    streamed: StreamedFile,
+    sidecar: Option<IndexVersionSidecar>,
+}
+
+enum OpenedArchive {
+    Cached {
+        storage: TarZstIndexStorage,
+    },
+    Downloaded {
+        storage: TarZstIndexStorage,
+        pending_cache: Option<Box<PendingCacheCommit>>,
+        /// Keeps the temp file alive until storage finishes loading when `cache_dir` is `None`.
+        _ephemeral: Option<super::cache::TempFileGuard>,
     },
 }
 
-struct PendingCacheWrite {
-    dir: PathBuf,
-    archive_url: String,
-    bytes: Vec<u8>,
-    sidecar: Option<IndexVersionSidecar>,
-    archive_etag: Option<String>,
+impl OpenedArchive {
+    fn storage(&self) -> &TarZstIndexStorage {
+        match self {
+            Self::Cached { storage } | Self::Downloaded { storage, .. } => storage,
+        }
+    }
+
+    fn into_pending_cache(self) -> Option<PendingCacheCommit> {
+        match self {
+            Self::Cached { .. } => None,
+            Self::Downloaded { pending_cache, .. } => pending_cache.map(|b| *b),
+        }
+    }
 }
 
 /// Fetches a `full_index.tar.zst` archive from a plain, unauthenticated URL
 /// (e.g. a public object storage bucket). No cloud SDK, no credentials --
 /// just a GET, mirroring how `formats::source::HttpFormatsSource` fetches its
 /// manifest. Hot-reload polls the sibling `version.json` sidecar (with ETag /
-/// `If-None-Match`) and verifies `sha256` before swapping in a new archive.
+/// `If-None-Match`) and verifies `sha256` on the fly while streaming to disk.
+///
+/// Reuses a single lazy [`BlockingHttpClient`] across polls and archive downloads so TLS sessions
+/// and pooled connections stay warm without constructing a client/runtime per tick.
 ///
 /// When configured with a `cache_dir` (`index.http.cache_dir` / `INDEX__HTTP__CACHE_DIR`),
-/// downloaded archives and metadata (`version.json` / `cache_meta.json` with ETag & SHA-256)
-/// are cached atomically on disk so restarts reuse the local archive when the remote version
-/// matches (or fall back to the cache on transient remote errors), and hot-reloads keep the
-/// cache up to date.
+/// downloaded archives are stored under content-hashed filenames (`full_index.<sha256>.tar.zst`)
+/// referenced by an atomically renamed `cache_meta.json` (pruning superseded archives and removing
+/// stale `version.json` when absent). When `cache_dir` is `None`, downloads stream to a temporary
+/// file in `std::env::temp_dir()` cleaned up on drop so peak RAM stays low.
 #[derive(Debug, Clone)]
 pub struct HttpIndexClient {
     url: String,
     cache_dir: Option<PathBuf>,
     cached_version: Arc<Mutex<Option<CachedVersion>>>,
+    http_client: BlockingHttpClient,
 }
 
 impl HttpIndexClient {
@@ -81,6 +107,7 @@ impl HttpIndexClient {
             url: url.into(),
             cache_dir: None,
             cached_version: Arc::new(Mutex::new(None)),
+            http_client: BlockingHttpClient::new(HTTP_TIMEOUT_SECS),
         }
     }
 
@@ -90,6 +117,7 @@ impl HttpIndexClient {
             url: url.into(),
             cache_dir,
             cached_version: Arc::new(Mutex::new(None)),
+            http_client: BlockingHttpClient::new(HTTP_TIMEOUT_SECS),
         }
     }
 
@@ -120,8 +148,10 @@ impl HttpIndexClient {
 
     pub fn fetch_version_sync(&self) -> Result<Option<IndexVersionSidecar>> {
         let version_url = self.version_url();
-        let client = blocking_http_client(VERSION_TIMEOUT_SECS)?;
-        let mut req = client.get(&version_url);
+        let client = self.http_client.get()?;
+        let mut req = client
+            .get(&version_url)
+            .timeout(Duration::from_secs(VERSION_TIMEOUT_SECS));
         let cached_etag = self
             .cached_version
             .lock()
@@ -184,44 +214,19 @@ impl HttpIndexClient {
         Ok(self.fetch_version_sync()?.map_or(0, |s| s.version))
     }
 
-    fn fetch_bytes_with_etag_sync(
-        &self,
-        url: &str,
-        if_none_match: Option<&str>,
-    ) -> Result<ConditionalBytes> {
-        let client = blocking_http_client(HTTP_TIMEOUT_SECS)?;
-        let mut req = client.get(url);
-        if let Some(etag) = if_none_match {
-            req = req.header(reqwest::header::IF_NONE_MATCH, etag);
-        }
-        let response = req.send().with_context(|| format!("fetch {url}"))?;
-        if response.status() == StatusCode::NOT_MODIFIED {
-            return Ok(ConditionalBytes::NotModified);
-        }
-        let response = response
+    fn fetch_bytes_sync(&self, url: &str) -> Result<Vec<u8>> {
+        let client = self.http_client.get()?;
+        let response = client
+            .get(url)
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .send()
+            .with_context(|| format!("fetch {url}"))?
             .error_for_status()
             .with_context(|| format!("fetch {url}"))?;
-        let etag = response
-            .headers()
-            .get(reqwest::header::ETAG)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
         let bytes = response
             .bytes()
             .with_context(|| format!("read body {url}"))?;
-        Ok(ConditionalBytes::Fetched {
-            bytes: bytes.to_vec(),
-            etag,
-        })
-    }
-
-    fn fetch_bytes_sync(&self, url: &str) -> Result<Vec<u8>> {
-        match self.fetch_bytes_with_etag_sync(url, None)? {
-            ConditionalBytes::Fetched { bytes, .. } => Ok(bytes),
-            ConditionalBytes::NotModified => {
-                anyhow::bail!("unexpected 304 Not Modified for unconditional GET {url}")
-            }
-        }
+        Ok(bytes.to_vec())
     }
 
     pub fn fetch_archive_bytes_sync(&self) -> Result<Vec<u8>> {
@@ -232,35 +237,76 @@ impl HttpIndexClient {
         &self,
         sidecar: Option<&IndexVersionSidecar>,
     ) -> Result<(String, Vec<u8>)> {
-        let (archive_url, bytes, _) = self.fetch_verified_archive_with_etag_sync(sidecar)?;
-        Ok((archive_url, bytes))
-    }
-
-    fn fetch_verified_archive_with_etag_sync(
-        &self,
-        sidecar: Option<&IndexVersionSidecar>,
-    ) -> Result<(String, Vec<u8>, Option<String>)> {
         let archive_url = sidecar
             .map(|s| self.archive_url_for(s))
             .unwrap_or_else(|| self.url.clone());
-        let (bytes, etag) = match self.fetch_bytes_with_etag_sync(&archive_url, None)? {
-            ConditionalBytes::Fetched { bytes, etag } => (bytes, etag),
-            ConditionalBytes::NotModified => {
-                anyhow::bail!("unexpected 304 Not Modified for unconditional GET {archive_url}")
-            }
-        };
-
+        let bytes = self.fetch_bytes_sync(&archive_url)?;
         if let Some(expected) = sidecar.and_then(|s| s.sha256.as_deref()) {
             verify_sha256(&bytes, expected, "http archive")?;
         }
+        Ok((archive_url, bytes))
+    }
 
-        Ok((archive_url, bytes, etag))
+    fn temp_dest_dir(&self) -> PathBuf {
+        self.cache_dir
+            .clone()
+            .unwrap_or_else(std::env::temp_dir)
+    }
+
+    fn stream_archive_to_temp_sync(
+        &self,
+        archive_url: &str,
+        if_none_match: Option<&str>,
+        expected_sha256: Option<&str>,
+    ) -> Result<ConditionalStream> {
+        let client = self.http_client.get()?;
+        let dest_dir = self.temp_dest_dir();
+        let outcome = stream_get_to_temp(
+            &client,
+            archive_url,
+            HTTP_TIMEOUT_SECS,
+            if_none_match,
+            &dest_dir,
+            ARCHIVE_OBJECT,
+        )?;
+        if let ConditionalStream::Downloaded(ref streamed) = outcome
+            && let Some(expected) = expected_sha256
+        {
+            verify_digest_hex(&streamed.sha256, expected, "http archive")?;
+        }
+        Ok(outcome)
+    }
+
+    fn open_downloaded(
+        &self,
+        archive_url: String,
+        streamed: StreamedFile,
+        sidecar: Option<IndexVersionSidecar>,
+    ) -> Result<OpenedArchive> {
+        let storage = TarZstIndexStorage::open(streamed.temp.path())?;
+        if let Some(ref dir) = self.cache_dir {
+            Ok(OpenedArchive::Downloaded {
+                storage,
+                pending_cache: Some(Box::new(PendingCacheCommit {
+                    dir: dir.clone(),
+                    archive_url,
+                    streamed,
+                    sidecar,
+                })),
+                _ephemeral: None,
+            })
+        } else {
+            Ok(OpenedArchive::Downloaded {
+                storage,
+                pending_cache: None,
+                _ephemeral: Some(streamed.temp),
+            })
+        }
     }
 
     fn read_disk_cache_meta(&self, dir: &Path) -> Option<(PathBuf, HttpDiskCacheMeta)> {
-        let archive_path = dir.join(ARCHIVE_OBJECT);
         let meta_path = dir.join(CACHE_META_FILE);
-        if !archive_path.is_file() || !meta_path.is_file() {
+        if !meta_path.is_file() {
             return None;
         }
         let bytes = match fs::read(&meta_path) {
@@ -291,6 +337,24 @@ impl HttpIndexClient {
             );
             return None;
         }
+        let archive_name = match meta.archive_file.as_deref() {
+            Some(raw) => match safe_archive_name(raw) {
+                Some(name) => name,
+                None => {
+                    tracing::warn!(
+                        path = %meta_path.display(),
+                        archive_file = %raw,
+                        "ignoring http index disk cache metadata with unsafe archive_file"
+                    );
+                    return None;
+                }
+            },
+            None => ARCHIVE_OBJECT,
+        };
+        let archive_path = dir.join(archive_name);
+        if !archive_path.is_file() {
+            return None;
+        }
         Some((archive_path, meta))
     }
 
@@ -309,16 +373,13 @@ impl HttpIndexClient {
         }
     }
 
-    fn write_disk_cache(&self, pending: &PendingCacheWrite) {
-        if let Err(err) = self.write_disk_cache_inner(pending) {
-            tracing::warn!(
-                cache_dir = %pending.dir.display(),
-                "failed to persist http index disk cache: {err:#}"
-            );
+    fn commit_disk_cache(&self, pending: PendingCacheCommit) {
+        if let Err(err) = self.commit_disk_cache_inner(pending) {
+            tracing::warn!("failed to persist http index disk cache: {err:#}");
         }
     }
 
-    fn write_disk_cache_inner(&self, pending: &PendingCacheWrite) -> Result<()> {
+    fn commit_disk_cache_inner(&self, pending: PendingCacheCommit) -> Result<()> {
         fs::create_dir_all(&pending.dir)
             .with_context(|| format!("create cache dir {}", pending.dir.display()))?;
 
@@ -329,39 +390,57 @@ impl HttpIndexClient {
             .as_ref()
             .and_then(|c| c.etag.clone());
 
+        let sha256 = pending.streamed.sha256;
+        let bytes_written = pending.streamed.bytes_written;
+        let archive_etag = pending.streamed.etag;
+        let archive_file =
+            commit_content_hashed_archive(&pending.dir, pending.streamed.temp, ARCHIVE_STEM, &sha256)?;
+
         let meta = HttpDiskCacheMeta {
             url: self.url.clone(),
-            archive_url: pending.archive_url.clone(),
+            archive_url: pending.archive_url,
+            archive_file: Some(archive_file.clone()),
             sidecar: pending.sidecar.clone(),
             version_etag,
-            archive_etag: pending.archive_etag.clone(),
-            sha256: sha256_hex(&pending.bytes),
+            archive_etag,
+            sha256,
         };
 
-        write_file_atomic(&pending.dir, ARCHIVE_OBJECT, &pending.bytes)?;
         if let Some(ref sidecar) = pending.sidecar {
             let sidecar_bytes =
                 serde_json::to_vec_pretty(sidecar).context("serialize cached version.json")?;
             write_file_atomic(&pending.dir, VERSION_OBJECT, &sidecar_bytes)?;
+        } else {
+            remove_file_if_exists(&pending.dir.join(VERSION_OBJECT));
         }
+
         let meta_bytes =
             serde_json::to_vec_pretty(&meta).context("serialize cached cache_meta.json")?;
         write_file_atomic(&pending.dir, CACHE_META_FILE, &meta_bytes)?;
 
+        prune_superseded_archives(&pending.dir, ARCHIVE_STEM, ARCHIVE_OBJECT, &archive_file);
+
         tracing::info!(
             cache_dir = %pending.dir.display(),
+            archive_file = %archive_file,
             version = pending.sidecar.as_ref().map(|s| s.version),
-            bytes = pending.bytes.len(),
+            bytes = bytes_written,
             "updated http index disk cache"
         );
         Ok(())
     }
 
-    fn open_startup_storage(&self) -> Result<(TarZstIndexStorage, Option<PendingCacheWrite>)> {
+    fn open_startup_storage(&self) -> Result<OpenedArchive> {
         let Some(cache_dir) = self.cache_dir.as_deref() else {
-            let bytes = self.fetch_archive_bytes_sync()?;
-            let storage = TarZstIndexStorage::from_bytes(&bytes, self.url())?;
-            return Ok((storage, None));
+            let ConditionalStream::Downloaded(streamed) =
+                self.stream_archive_to_temp_sync(&self.url, None, None)?
+            else {
+                anyhow::bail!(
+                    "unexpected 304 Not Modified for unconditional GET {}",
+                    self.url
+                );
+            };
+            return self.open_downloaded(self.url.clone(), streamed, None);
         };
 
         let disk_cache = self.read_disk_cache_meta(cache_dir);
@@ -389,7 +468,9 @@ impl HttpIndexClient {
                                     path = %archive_path.display(),
                                     "http index disk cache hit (version matches remote)"
                                 );
-                                return Ok((TarZstIndexStorage::open(archive_path)?, None));
+                                return Ok(OpenedArchive::Cached {
+                                    storage: TarZstIndexStorage::open(archive_path)?,
+                                });
                             }
                             Err(err) => {
                                 tracing::warn!(
@@ -401,29 +482,33 @@ impl HttpIndexClient {
                     }
                 }
 
-                match self.fetch_verified_archive_with_etag_sync(Some(&remote_sidecar)) {
-                    Ok((archive_url, bytes, archive_etag)) => {
-                        let storage = TarZstIndexStorage::from_bytes(&bytes, &archive_url)?;
-                        let pending = PendingCacheWrite {
-                            dir: cache_dir.to_path_buf(),
-                            archive_url,
-                            bytes,
-                            sidecar: Some(remote_sidecar),
-                            archive_etag,
-                        };
-                        Ok((storage, Some(pending)))
+                let archive_url = self.archive_url_for(&remote_sidecar);
+                match self.stream_archive_to_temp_sync(
+                    &archive_url,
+                    None,
+                    remote_sidecar.sha256.as_deref(),
+                ) {
+                    Ok(ConditionalStream::Downloaded(streamed)) => {
+                        self.open_downloaded(archive_url, streamed, Some(remote_sidecar))
+                    }
+                    Ok(ConditionalStream::NotModified) => {
+                        anyhow::bail!(
+                            "unexpected 304 Not Modified for unconditional GET {archive_url}"
+                        )
                     }
                     Err(fetch_err) => {
                         if let Some((ref archive_path, ref meta)) = disk_cache
                             && verify_file_sha256(archive_path, &meta.sha256, "cached http archive")
                                 .is_ok()
-                            {
-                                tracing::warn!(
-                                    path = %archive_path.display(),
-                                    "remote http archive download failed ({fetch_err:#}); falling back to local disk cache"
-                                );
-                                return Ok((TarZstIndexStorage::open(archive_path)?, None));
-                            }
+                        {
+                            tracing::warn!(
+                                path = %archive_path.display(),
+                                "remote http archive download failed ({fetch_err:#}); falling back to local disk cache"
+                            );
+                            return Ok(OpenedArchive::Cached {
+                                storage: TarZstIndexStorage::open(archive_path)?,
+                            });
+                        }
                         Err(fetch_err)
                     }
                 }
@@ -432,8 +517,8 @@ impl HttpIndexClient {
                 let if_none_match = disk_cache
                     .as_ref()
                     .and_then(|(_, meta)| meta.archive_etag.as_deref());
-                match self.fetch_bytes_with_etag_sync(&self.url, if_none_match) {
-                    Ok(ConditionalBytes::NotModified) => {
+                match self.stream_archive_to_temp_sync(&self.url, if_none_match, None) {
+                    Ok(ConditionalStream::NotModified) => {
                         if let Some((ref archive_path, ref meta)) = disk_cache {
                             match verify_file_sha256(
                                 archive_path,
@@ -445,7 +530,9 @@ impl HttpIndexClient {
                                         path = %archive_path.display(),
                                         "http index disk cache hit (304 Not Modified)"
                                     );
-                                    return Ok((TarZstIndexStorage::open(archive_path)?, None));
+                                    return Ok(OpenedArchive::Cached {
+                                        storage: TarZstIndexStorage::open(archive_path)?,
+                                    });
                                 }
                                 Err(err) => {
                                     tracing::warn!(
@@ -455,40 +542,32 @@ impl HttpIndexClient {
                                 }
                             }
                         }
-                        let (archive_url, bytes, archive_etag) =
-                            self.fetch_verified_archive_with_etag_sync(None)?;
-                        let storage = TarZstIndexStorage::from_bytes(&bytes, &archive_url)?;
-                        let pending = PendingCacheWrite {
-                            dir: cache_dir.to_path_buf(),
-                            archive_url,
-                            bytes,
-                            sidecar: None,
-                            archive_etag,
+                        let ConditionalStream::Downloaded(streamed) =
+                            self.stream_archive_to_temp_sync(&self.url, None, None)?
+                        else {
+                            anyhow::bail!(
+                                "unexpected 304 Not Modified for unconditional GET {}",
+                                self.url
+                            );
                         };
-                        Ok((storage, Some(pending)))
+                        self.open_downloaded(self.url.clone(), streamed, None)
                     }
-                    Ok(ConditionalBytes::Fetched { bytes, etag }) => {
-                        let storage = TarZstIndexStorage::from_bytes(&bytes, self.url())?;
-                        let pending = PendingCacheWrite {
-                            dir: cache_dir.to_path_buf(),
-                            archive_url: self.url.clone(),
-                            bytes,
-                            sidecar: None,
-                            archive_etag: etag,
-                        };
-                        Ok((storage, Some(pending)))
+                    Ok(ConditionalStream::Downloaded(streamed)) => {
+                        self.open_downloaded(self.url.clone(), streamed, None)
                     }
                     Err(fetch_err) => {
                         if let Some((ref archive_path, ref meta)) = disk_cache
                             && verify_file_sha256(archive_path, &meta.sha256, "cached http archive")
                                 .is_ok()
-                            {
-                                tracing::warn!(
-                                    path = %archive_path.display(),
-                                    "remote http archive fetch failed ({fetch_err:#}); falling back to local disk cache"
-                                );
-                                return Ok((TarZstIndexStorage::open(archive_path)?, None));
-                            }
+                        {
+                            tracing::warn!(
+                                path = %archive_path.display(),
+                                "remote http archive fetch failed ({fetch_err:#}); falling back to local disk cache"
+                            );
+                            return Ok(OpenedArchive::Cached {
+                                storage: TarZstIndexStorage::open(archive_path)?,
+                            });
+                        }
                         Err(fetch_err)
                     }
                 }
@@ -496,68 +575,60 @@ impl HttpIndexClient {
             Err(version_err) => {
                 if let Some((ref archive_path, ref meta)) = disk_cache
                     && verify_file_sha256(archive_path, &meta.sha256, "cached http archive").is_ok()
-                    {
-                        tracing::warn!(
-                            path = %archive_path.display(),
-                            "remote http version check failed ({version_err:#}); falling back to local disk cache"
-                        );
-                        return Ok((TarZstIndexStorage::open(archive_path)?, None));
-                    }
+                {
+                    tracing::warn!(
+                        path = %archive_path.display(),
+                        "remote http version check failed ({version_err:#}); falling back to local disk cache"
+                    );
+                    return Ok(OpenedArchive::Cached {
+                        storage: TarZstIndexStorage::open(archive_path)?,
+                    });
+                }
                 Err(version_err)
             }
         }
     }
 }
 
-fn write_file_atomic(dir: &Path, filename: &str, bytes: &[u8]) -> Result<()> {
-    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(".{filename}.tmp.{}.{seq}", std::process::id());
-    let tmp_path = dir.join(tmp_name);
-    let target_path = dir.join(filename);
-
-    let write_res = (|| -> Result<()> {
-        let mut file = fs::File::create(&tmp_path)
-            .with_context(|| format!("create temp file {}", tmp_path.display()))?;
-        file.write_all(bytes)
-            .with_context(|| format!("write temp file {}", tmp_path.display()))?;
-        file.sync_all()
-            .with_context(|| format!("sync temp file {}", tmp_path.display()))?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-
-    if let Err(err) = fs::rename(&tmp_path, &target_path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err).with_context(|| {
-            format!(
-                "rename {} -> {}",
-                tmp_path.display(),
-                target_path.display()
-            )
-        });
-    }
-
-    Ok(())
-}
-
 pub fn load_uniques_index_from_http(client: &HttpIndexClient) -> Result<UniquesIndex> {
-    let (storage, pending_cache) = client.open_startup_storage()?;
-    let index = load_uniques_index_from(&storage)?;
-    if let Some(pending) = pending_cache {
-        client.write_disk_cache(&pending);
+    let opened = client.open_startup_storage()?;
+    let index = load_uniques_index_from(opened.storage())?;
+    if let Some(pending) = opened.into_pending_cache() {
+        client.commit_disk_cache(pending);
     }
     Ok(index)
 }
 
 pub fn load_bundle_from_http(client: &HttpIndexClient) -> Result<super::LoadedIndexBundle> {
-    let (storage, pending_cache) = client.open_startup_storage()?;
-    let bundle = super::load_bundle_from_storage(&storage)?;
-    if let Some(pending) = pending_cache {
-        client.write_disk_cache(&pending);
+    let opened = client.open_startup_storage()?;
+    let bundle = super::load_bundle_from_storage(opened.storage())?;
+    if let Some(pending) = opened.into_pending_cache() {
+        client.commit_disk_cache(pending);
+    }
+    Ok(bundle)
+}
+
+/// Reloads the HTTP index bundle using an already-fetched `sidecar` from `fetch_version_sync()`,
+/// avoiding a redundant second `version.json` round-trip and TOCTOU mismatch between check and load.
+pub fn load_bundle_from_http_with_sidecar(
+    client: &HttpIndexClient,
+    sidecar: Option<&IndexVersionSidecar>,
+) -> Result<super::LoadedIndexBundle> {
+    let archive_url = sidecar
+        .map(|s| client.archive_url_for(s))
+        .unwrap_or_else(|| client.url().to_string());
+    let ConditionalStream::Downloaded(streamed) = client.stream_archive_to_temp_sync(
+        &archive_url,
+        None,
+        sidecar.and_then(|s| s.sha256.as_deref()),
+    )?
+    else {
+        anyhow::bail!("unexpected 304 Not Modified for unconditional GET {archive_url}");
+    };
+    let opened = client.open_downloaded(archive_url, streamed, sidecar.cloned())?;
+    let bundle = super::load_bundle_from_storage(opened.storage())?;
+    if let Some(pending) = opened.into_pending_cache() {
+        client.commit_disk_cache(pending);
     }
     Ok(bundle)
 }
@@ -566,20 +637,7 @@ pub fn load_bundle_from_http_for_reload(
     client: &HttpIndexClient,
 ) -> Result<super::LoadedIndexBundle> {
     let sidecar = client.fetch_version_sync()?;
-    let (archive_url, bytes, archive_etag) =
-        client.fetch_verified_archive_with_etag_sync(sidecar.as_ref())?;
-    let storage = TarZstIndexStorage::from_bytes(&bytes, &archive_url)?;
-    let bundle = super::load_bundle_from_storage(&storage)?;
-    if let Some(dir) = client.cache_dir() {
-        client.write_disk_cache(&PendingCacheWrite {
-            dir: dir.to_path_buf(),
-            archive_url,
-            bytes,
-            sidecar,
-            archive_etag,
-        });
-    }
-    Ok(bundle)
+    load_bundle_from_http_with_sidecar(client, sidecar.as_ref())
 }
 
 pub fn load_index_from_http(client: &HttpIndexClient) -> Result<crate::http::state::AppState> {
@@ -611,6 +669,8 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+    use crate::index::loader::cache::content_hashed_archive_name;
+    use crate::index::loader::sidecar::sha256_hex;
 
     const FIXTURE_INDEX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/minimal_index");
 
@@ -699,11 +759,13 @@ mod tests {
         });
 
         let client = HttpIndexClient::new(format!("http://{addr}/search/full_index.tar.zst"));
-        let version = tokio::task::spawn_blocking(move || client.read_version_sync())
+        let c = client.clone();
+        let version = tokio::task::spawn_blocking(move || c.read_version_sync())
             .await
             .unwrap()
             .unwrap();
         assert_eq!(version, 0);
+        assert!(client.http_client.is_initialized());
 
         server.abort();
     }
@@ -752,7 +814,6 @@ mod tests {
             10
         );
 
-        // Next poll returns 403 -> treated as missing (0) and cache cleared.
         return_forbidden.store(true, Ordering::SeqCst);
         let c2 = client.clone();
         assert_eq!(
@@ -765,7 +826,6 @@ mod tests {
         assert!(saw_if_none_match.load(Ordering::SeqCst));
         assert!(client.cached_version.lock().unwrap().is_none());
 
-        // Subsequent 200 OK must not send stale If-None-Match.
         saw_if_none_match.store(false, Ordering::SeqCst);
         return_forbidden.store(false, Ordering::SeqCst);
         let c3 = client.clone();
@@ -833,7 +893,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetch_verified_archive_bytes_checks_sha256() {
+    async fn fetch_verified_archive_bytes_and_stream_check_sha256_and_cleanup_temp_on_mismatch() {
         let payload: &'static [u8] = b"fake archive bytes";
         let app = Router::new().route(
             "/search/full_index-42.tar.zst",
@@ -845,7 +905,13 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let client = HttpIndexClient::new(format!("http://{addr}/search/full_index.tar.zst"));
+        let cache_dir =
+            std::env::temp_dir().join(format!("http_stream_sha_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&cache_dir).unwrap();
+        let client = HttpIndexClient::with_cache_dir(
+            format!("http://{addr}/search/full_index.tar.zst"),
+            Some(cache_dir.clone()),
+        );
         let ok_sidecar = IndexVersionSidecar {
             version: 42,
             archive_object: "full_index-42.tar.zst".to_string(),
@@ -868,33 +934,47 @@ mod tests {
         };
         let c2 = client.clone();
         let err = tokio::task::spawn_blocking(move || {
-            c2.fetch_verified_archive_bytes_sync(Some(&bad_sidecar))
+            load_bundle_from_http_with_sidecar(&c2, Some(&bad_sidecar))
         })
         .await
         .unwrap()
-        .unwrap_err();
+        .err()
+        .expect("expected sha256 mismatch error");
         assert!(
             err.to_string().contains("sha256 mismatch"),
             "unexpected err: {err}"
         );
+        let leftover: Vec<_> = fs::read_dir(&cache_dir).unwrap().collect();
+        assert!(
+            leftover.is_empty(),
+            "temp file must be removed after sha256 mismatch"
+        );
 
         server.abort();
+        let _ = fs::remove_dir_all(&cache_dir);
     }
 
     #[tokio::test]
-    async fn disk_cache_hits_on_restart_falls_back_on_remote_error_and_updates_on_reload() {
+    async fn disk_cache_uses_content_hash_prunes_old_archives_and_removes_stale_version_json() {
         let archive_v10 = Arc::new(pack_fixture_archive(10));
         let sha_v10 = sha256_hex(&archive_v10);
+        let file_v10 = content_hashed_archive_name(ARCHIVE_STEM, &sha_v10);
         let archive_v20 = Arc::new(pack_fixture_archive(20));
         let sha_v20 = sha256_hex(&archive_v20);
+        let file_v20 = content_hashed_archive_name(ARCHIVE_STEM, &sha_v20);
+        let archive_v30 = Arc::new(pack_fixture_archive(30));
+        let sha_v30 = sha256_hex(&archive_v30);
+        let file_v30 = content_hashed_archive_name(ARCHIVE_STEM, &sha_v30);
 
         let active_version = Arc::new(AtomicU64::new(10));
         let fail_remote = Arc::new(AtomicBool::new(false));
+        let missing_version = Arc::new(AtomicBool::new(false));
         let archive_downloads = Arc::new(AtomicUsize::new(0));
         let saw_inm = Arc::new(AtomicBool::new(false));
 
         let ver_for_v = Arc::clone(&active_version);
         let fail_for_v = Arc::clone(&fail_remote);
+        let miss_for_v = Arc::clone(&missing_version);
         let inm_for_v = Arc::clone(&saw_inm);
         let sha10_v = sha_v10.clone();
         let sha20_v = sha_v20.clone();
@@ -904,6 +984,7 @@ mod tests {
         let dl_for_a = Arc::clone(&archive_downloads);
         let a10 = Arc::clone(&archive_v10);
         let a20 = Arc::clone(&archive_v20);
+        let a30 = Arc::clone(&archive_v30);
 
         let app = Router::new()
             .route(
@@ -911,12 +992,16 @@ mod tests {
                 get(move |headers: HeaderMap| {
                     let ver = Arc::clone(&ver_for_v);
                     let fail = Arc::clone(&fail_for_v);
+                    let miss = Arc::clone(&miss_for_v);
                     let inm = Arc::clone(&inm_for_v);
                     let sha10 = sha10_v.clone();
                     let sha20 = sha20_v.clone();
                     async move {
                         if fail.load(Ordering::SeqCst) {
                             return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        }
+                        if miss.load(Ordering::SeqCst) {
+                            return StatusCode::NOT_FOUND.into_response();
                         }
                         let v = ver.load(Ordering::SeqCst);
                         let etag = format!("\"v{v}\"");
@@ -944,15 +1029,16 @@ mod tests {
                     let dl = Arc::clone(&dl_for_a);
                     let a10 = Arc::clone(&a10);
                     let a20 = Arc::clone(&a20);
+                    let a30 = Arc::clone(&a30);
                     async move {
                         if fail.load(Ordering::SeqCst) {
                             return StatusCode::SERVICE_UNAVAILABLE.into_response();
                         }
                         dl.fetch_add(1, Ordering::SeqCst);
-                        let bytes = if ver.load(Ordering::SeqCst) == 20 {
-                            (*a20).clone()
-                        } else {
-                            (*a10).clone()
+                        let bytes = match ver.load(Ordering::SeqCst) {
+                            20 => (*a20).clone(),
+                            30 => (*a30).clone(),
+                            _ => (*a10).clone(),
                         };
                         (StatusCode::OK, bytes).into_response()
                     }
@@ -967,9 +1053,14 @@ mod tests {
 
         let cache_dir =
             std::env::temp_dir().join(format!("http_disk_cache_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&cache_dir).unwrap();
+        // Seed a legacy unhashed archive and unrelated nonunique file to verify selective pruning.
+        fs::write(cache_dir.join(ARCHIVE_OBJECT), b"legacy").unwrap();
+        fs::write(cache_dir.join("nonunique.keep.tar.zst"), b"keep").unwrap();
+
         let url = format!("http://{addr}/search/full_index.tar.zst");
 
-        // 1. Cold start downloads v10 and writes cache_dir/{full_index.tar.zst, version.json, cache_meta.json}.
+        // 1. Cold start downloads v10 into content-hashed file, writes meta/version, prunes legacy.
         let c1 = HttpIndexClient::with_cache_dir(url.clone(), Some(cache_dir.clone()));
         let b1 = tokio::task::spawn_blocking(move || load_bundle_from_http(&c1))
             .await
@@ -977,28 +1068,23 @@ mod tests {
             .unwrap();
         assert_eq!(b1.index.manifest().built_at_secs, 10);
         assert_eq!(archive_downloads.load(Ordering::SeqCst), 1);
-        assert!(cache_dir.join(ARCHIVE_OBJECT).is_file());
+        assert!(cache_dir.join(&file_v10).is_file());
+        assert!(!cache_dir.join(ARCHIVE_OBJECT).exists());
+        assert!(cache_dir.join("nonunique.keep.tar.zst").is_file());
         assert!(cache_dir.join(VERSION_OBJECT).is_file());
         assert!(cache_dir.join(CACHE_META_FILE).is_file());
 
-        // 2. Restart (fresh client, empty in-memory state): matches remote v10 via 304 and skips archive download.
+        // 2. Restart hits cached v10 via 304 and skips archive download.
         let c2 = HttpIndexClient::with_cache_dir(url.clone(), Some(cache_dir.clone()));
         let b2 = tokio::task::spawn_blocking(move || load_bundle_from_http(&c2))
             .await
             .unwrap()
             .unwrap();
         assert_eq!(b2.index.manifest().built_at_secs, 10);
-        assert_eq!(
-            archive_downloads.load(Ordering::SeqCst),
-            1,
-            "cache hit must not re-download full_index.tar.zst"
-        );
-        assert!(
-            saw_inm.load(Ordering::SeqCst),
-            "restart should prime If-None-Match ETag from disk cache"
-        );
+        assert_eq!(archive_downloads.load(Ordering::SeqCst), 1);
+        assert!(saw_inm.load(Ordering::SeqCst));
 
-        // 3. Restart during remote outage (503) falls back cleanly to local disk cache.
+        // 3. Restart during remote outage falls back cleanly to local disk cache.
         fail_remote.store(true, Ordering::SeqCst);
         let c3 = HttpIndexClient::with_cache_dir(url.clone(), Some(cache_dir.clone()));
         let b3 = tokio::task::spawn_blocking(move || load_bundle_from_http(&c3))
@@ -1008,7 +1094,7 @@ mod tests {
         assert_eq!(b3.index.manifest().built_at_secs, 10);
         assert_eq!(archive_downloads.load(Ordering::SeqCst), 1);
 
-        // 4. Remote publishes v20 -> hot-reload downloads v20 and updates disk cache.
+        // 4. Remote publishes v20 -> hot-reload writes v20, updates cache_meta.json, prunes v10.
         fail_remote.store(false, Ordering::SeqCst);
         active_version.store(20, Ordering::SeqCst);
         let c4 = HttpIndexClient::with_cache_dir(url.clone(), Some(cache_dir.clone()));
@@ -1018,6 +1104,8 @@ mod tests {
             .unwrap();
         assert_eq!(b4.index.manifest().built_at_secs, 20);
         assert_eq!(archive_downloads.load(Ordering::SeqCst), 2);
+        assert!(cache_dir.join(&file_v20).is_file());
+        assert!(!cache_dir.join(&file_v10).exists());
 
         // 5. Next restart hits cached v20 with zero additional archive download.
         let c5 = HttpIndexClient::with_cache_dir(url.clone(), Some(cache_dir.clone()));
@@ -1029,8 +1117,8 @@ mod tests {
         assert_eq!(archive_downloads.load(Ordering::SeqCst), 2);
 
         // 6. Corrupted archive on disk triggers re-download and repairs cache.
-        fs::write(cache_dir.join(ARCHIVE_OBJECT), b"corrupted bytes").unwrap();
-        let c6 = HttpIndexClient::with_cache_dir(url, Some(cache_dir.clone()));
+        fs::write(cache_dir.join(&file_v20), b"corrupted bytes").unwrap();
+        let c6 = HttpIndexClient::with_cache_dir(url.clone(), Some(cache_dir.clone()));
         let b6 = tokio::task::spawn_blocking(move || load_bundle_from_http(&c6))
             .await
             .unwrap()
@@ -1038,7 +1126,67 @@ mod tests {
         assert_eq!(b6.index.manifest().built_at_secs, 20);
         assert_eq!(archive_downloads.load(Ordering::SeqCst), 3);
 
+        // 7. When remote version.json disappears (404), committing v30 removes stale version.json.
+        missing_version.store(true, Ordering::SeqCst);
+        active_version.store(30, Ordering::SeqCst);
+        let c7 = HttpIndexClient::with_cache_dir(url, Some(cache_dir.clone()));
+        let b7 = tokio::task::spawn_blocking(move || load_bundle_from_http(&c7))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(b7.index.manifest().built_at_secs, 30);
+        assert!(cache_dir.join(&file_v30).is_file());
+        assert!(!cache_dir.join(&file_v20).exists());
+        assert!(!cache_dir.join(VERSION_OBJECT).exists());
+        assert!(cache_dir.join("nonunique.keep.tar.zst").is_file());
+
         server.abort();
         let _ = fs::remove_dir_all(&cache_dir);
+    }
+
+    #[tokio::test]
+    async fn reload_with_supplied_sidecar_fetches_archive_without_calling_version_json() {
+        let archive = Arc::new(pack_fixture_archive(50));
+        let sha = sha256_hex(&archive);
+        let version_hits = Arc::new(AtomicUsize::new(0));
+        let v_hits = Arc::clone(&version_hits);
+
+        let app = Router::new()
+            .route(
+                "/search/version.json",
+                get(move || {
+                    v_hits.fetch_add(1, Ordering::SeqCst);
+                    async { StatusCode::INTERNAL_SERVER_ERROR }
+                }),
+            )
+            .route(
+                "/search/full_index-50.tar.zst",
+                get(move || {
+                    let archive = Arc::clone(&archive);
+                    async move { (StatusCode::OK, (*archive).clone()) }
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = HttpIndexClient::new(format!("http://{addr}/search/full_index.tar.zst"));
+        let sidecar = IndexVersionSidecar {
+            version: 50,
+            archive_object: "full_index-50.tar.zst".to_string(),
+            sha256: Some(sha),
+        };
+        let bundle = tokio::task::spawn_blocking(move || {
+            load_bundle_from_http_with_sidecar(&client, Some(&sidecar))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(bundle.index.manifest().built_at_secs, 50);
+        assert_eq!(version_hits.load(Ordering::SeqCst), 0);
+
+        server.abort();
     }
 }

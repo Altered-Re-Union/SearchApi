@@ -8,6 +8,7 @@ use axum::{
 };
 use serde::Serialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::http::{AppState, ServerState};
 use crate::index::{reload_full_locked, reload_nonunique_once};
@@ -32,11 +33,10 @@ pub async fn healthz() -> Json<HelloResponse> {
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
+    let a_hash = Sha256::digest(a);
+    let b_hash = Sha256::digest(b);
     let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
+    for (x, y) in a_hash.iter().zip(b_hash.iter()) {
         diff |= x ^ y;
     }
     diff == 0
@@ -155,7 +155,7 @@ pub async fn internal_reload(
                 tracing::error!("internal_reload failed: {err:#}");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("reload failed: {err}"),
+                    Json(json!({ "error": "reload failed" })),
                 )
                     .into_response()
             }
@@ -178,7 +178,8 @@ mod tests {
 
     use crate::http::{app, AppState, ServerState};
     use crate::index::{
-        AnyIndexSource, HttpIndexClient, HttpIndexSource, NonUniqueOverlaySource, UniquesIndex,
+        AnyIndexSource, HttpIndexClient, HttpIndexSource, HttpNonUniqueSource,
+        NonUniqueOverlaySource, UniquesIndex,
     };
 
     fn test_server_with_reload(mock_addr: std::net::SocketAddr) -> ServerState {
@@ -283,9 +284,9 @@ mod tests {
         });
 
         let mut server = test_server_with_reload(addr);
-        server.nonunique_source = Some(NonUniqueOverlaySource::Http {
-            base_url: format!("http://{addr}/search"),
-        });
+        server.nonunique_source = Some(NonUniqueOverlaySource::Http(HttpNonUniqueSource::new(
+            format!("http://{addr}/search"),
+        )));
         let api_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api_addr = api_listener.local_addr().unwrap();
         let api_server = tokio::spawn(async move {
@@ -302,6 +303,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body: serde_json::Value = tokio::task::spawn_blocking(move || {
+            serde_json::from_slice(&resp.bytes().unwrap()).unwrap()
+        })
+        .await
+        .unwrap();
+        assert_eq!(body, serde_json::json!({ "error": "reload failed" }));
 
         tokio::time::timeout(Duration::from_secs(5), rx)
             .await
@@ -310,5 +317,15 @@ mod tests {
 
         api_server.abort();
         mock_server.abort();
+    }
+
+    #[test]
+    fn constant_time_eq_handles_matching_mismatching_and_different_lengths() {
+        assert!(super::constant_time_eq(b"secret-key", b"secret-key"));
+        assert!(super::constant_time_eq(b"", b""));
+        assert!(!super::constant_time_eq(b"secret-key", b"secret-kex"));
+        assert!(!super::constant_time_eq(b"short", b"much-longer-secret-key"));
+        assert!(!super::constant_time_eq(b"", b"non-empty"));
+        assert!(!super::constant_time_eq(b"prefix", b"prefix-extra"));
     }
 }

@@ -23,6 +23,7 @@ use crate::index::text_search::{search_key, SearchQuery};
 use crate::index::{QuerySnapshot, UniquesIndex};
 
 pub mod archive;
+pub(crate) mod cache;
 pub mod disk;
 pub mod http;
 pub mod nonunique;
@@ -35,7 +36,7 @@ pub use archive::TarZstIndexStorage;
 pub use disk::DiskIndexStorage;
 pub use http::{
     load_app_state_from_http, load_bundle_from_http, load_bundle_from_http_for_reload,
-    load_index_from_http, HttpIndexClient,
+    load_bundle_from_http_with_sidecar, load_index_from_http, HttpIndexClient,
 };
 pub use nonunique::{load_nonunique_index, NonUniqueEffectLine, NonUniqueQueryIndex};
 #[cfg(feature = "gcs")]

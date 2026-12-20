@@ -6,8 +6,11 @@ use index_core::artist_credits::ArtistCreditsFile;
 use index_core::family_catalog::FamilyCatalogEntry;
 
 use crate::collections::CollectionStore;
-use crate::config::{CollectionsSettings, Settings};
-use crate::formats::{load_format_index, FormatIndex};
+use crate::config::{CollectionsSettings, FormatsSourceConfig, Settings};
+use crate::formats::{
+    load_format_index_from_source, FormatIndex, FormatsSource, FORMATS_HTTP_TIMEOUT_SECS,
+};
+use crate::index::loader::sidecar::BlockingHttpClient;
 use crate::index::{AnyIndexSource, NonUniqueOverlaySource, NonUniqueQueryIndex, UniquesIndex};
 
 pub use crate::index::QuerySnapshot;
@@ -30,6 +33,7 @@ pub struct AppState {
     nonunique_version: AtomicU64,
     full_reload_lock: tokio::sync::Mutex<()>,
     full_reload_waiting: AtomicBool,
+    formats_http_client: BlockingHttpClient,
 }
 
 impl AppState {
@@ -45,6 +49,7 @@ impl AppState {
             nonunique_version: AtomicU64::new(initial_nu_version),
             full_reload_lock: tokio::sync::Mutex::new(()),
             full_reload_waiting: AtomicBool::new(false),
+            formats_http_client: BlockingHttpClient::new(FORMATS_HTTP_TIMEOUT_SECS),
         }
     }
 
@@ -59,7 +64,12 @@ impl AppState {
             nonunique_version: AtomicU64::new(0),
             full_reload_lock: tokio::sync::Mutex::new(()),
             full_reload_waiting: AtomicBool::new(false),
+            formats_http_client: BlockingHttpClient::new(FORMATS_HTTP_TIMEOUT_SECS),
         }
+    }
+
+    pub(crate) fn formats_source_for(&self, cfg: &FormatsSourceConfig) -> FormatsSource {
+        FormatsSource::from_config_with_client(cfg, &self.formats_http_client)
     }
 
     /// Populate a warming [`AppState`] with its initial [`QuerySnapshot`].
@@ -103,6 +113,7 @@ impl AppState {
             None,
             Arc::new(BTreeMap::new()),
             Arc::new(FormatIndex::empty()),
+            false,
             CollectionStore::new(collections_settings),
         ))
     }
@@ -146,9 +157,10 @@ impl AppState {
 
     /// Atomically swap the non-unique index (plus optional families & artist credits) into the
     /// active snapshot when `version` is strictly newer than the last applied non-unique overlay,
-    /// rebuilding unified effects, subtype names, and format non-unique bitmaps outside the write
-    /// lock so concurrent search traffic is never stalled by format I/O.
-    pub(crate) fn commit_nonunique_if_newer(
+    /// rebuilding artist credits and format non-unique bitmaps on a blocking thread and outside
+    /// the write lock so concurrent search traffic is never stalled and blocking HTTP clients
+    /// never execute or drop on an async Tokio worker thread.
+    pub(crate) async fn commit_nonunique_if_newer(
         &self,
         version: u64,
         mut nonunique: NonUniqueQueryIndex,
@@ -168,25 +180,39 @@ impl AppState {
             Some(map) => Arc::new(map),
             None => Arc::clone(&current.families),
         };
-        nonunique.bind_families(&new_families);
+        let artists_settings = settings.artists.clone();
+        let formats_source = settings
+            .formats
+            .as_ref()
+            .filter(|f| f.is_enabled())
+            .map(|f| self.formats_source_for(&f.source));
+        let current_index = Arc::clone(&current.index);
+        let current_formats = Arc::clone(&current.formats);
+        let families_for_build = Arc::clone(&new_families);
 
-        let credits = match artist_credits {
-            Some(file) => Arc::new(crate::index::loader::resolve_artist_credits(
-                Some(&file),
-                &settings.artists,
-            )?),
-            None => Arc::clone(&current.index.artist_credits),
-        };
-        nonunique.artist_credits = credits;
+        let (nonunique, new_formats) = tokio::task::spawn_blocking(move || {
+            nonunique.bind_families(&families_for_build);
 
-        let new_formats = match settings.formats.as_ref().filter(|f| f.is_enabled()) {
-            Some(fmt_settings) => Arc::new(load_format_index(
-                &current.index,
-                Some(&nonunique),
-                fmt_settings,
-            )),
-            None => Arc::clone(&current.formats),
-        };
+            let credits = match artist_credits {
+                Some(file) => Arc::new(crate::index::loader::resolve_artist_credits(
+                    Some(&file),
+                    &artists_settings,
+                )?),
+                None => Arc::clone(&current_index.artist_credits),
+            };
+            nonunique.artist_credits = credits;
+
+            let new_formats = match formats_source.as_ref() {
+                Some(source) => Arc::new(load_format_index_from_source(
+                    &current_index,
+                    Some(&nonunique),
+                    source,
+                )),
+                None => current_formats,
+            };
+            anyhow::Ok((nonunique, new_formats))
+        })
+        .await??;
 
         let mut guard = self.query.write().expect("query lock poisoned");
         let Some(active) = guard.as_ref() else {
@@ -202,6 +228,7 @@ impl AppState {
             Some(Arc::new(nonunique)),
             new_families,
             new_formats,
+            active.formats_enabled,
             active.collections.clone(),
         ));
         *guard = Some(next);
@@ -209,10 +236,11 @@ impl AppState {
         Ok(Some((old_version, version)))
     }
 
-    /// Atomically commit an assembled snapshot under the write lock iff its base archive version
-    /// (`base_secs`) is strictly newer than the currently active base archive version. Keeps
-    /// `base_built_at_secs` independent from live non-unique overlay bumps so newer live edits
-    /// cannot starve a full index reload.
+    /// Atomically commit an assembled snapshot under the write lock iff an initial snapshot has
+    /// already been installed (`is_ready()`) and its base archive version (`base_secs`) is strictly
+    /// newer than the currently active base archive version. Keeps [`Self::install_initial_snapshot`]
+    /// as the sole initial publisher and keeps `base_built_at_secs` independent from live
+    /// non-unique overlay bumps so newer live edits cannot starve a full index reload.
     ///
     /// Returns `Some((old_base_secs, new_base_secs, needs_overlay_catchup))`, where
     /// `needs_overlay_catchup` is `true` when a concurrent live non-unique overlay newer than
@@ -224,8 +252,11 @@ impl AppState {
         applied_nu_version: u64,
     ) -> Option<(u64, u64, bool)> {
         let mut guard = self.query.write().expect("query lock poisoned");
+        if guard.is_none() {
+            return None;
+        }
         let old_base_secs = self.base_built_at_secs.load(Ordering::Acquire);
-        if guard.is_none() || base_secs > old_base_secs {
+        if base_secs > old_base_secs {
             let prev_nu = self.nonunique_version.load(Ordering::Acquire);
             *guard = Some(Arc::new(snapshot));
             self.base_built_at_secs.store(base_secs, Ordering::Release);
@@ -361,6 +392,7 @@ mod tests {
             None,
             Arc::new(BTreeMap::new()),
             Arc::new(FormatIndex::empty()),
+            false,
             CollectionStore::new(&test_collections_settings()),
         )
     }
@@ -499,6 +531,7 @@ mod tests {
             Some(Arc::new(nu)),
             Arc::new(BTreeMap::new()),
             Arc::new(FormatIndex::empty()),
+            false,
             CollectionStore::new(&test_collections_settings()),
         );
         let state = AppState::new(snapshot);
@@ -527,6 +560,7 @@ mod tests {
             Some(Arc::new(nu_1100)),
             Arc::new(BTreeMap::new()),
             Arc::new(FormatIndex::empty()),
+            false,
             CollectionStore::new(&test_collections_settings()),
         );
 
@@ -534,5 +568,26 @@ mod tests {
         assert_eq!(res, Some((1000, 1100, true)));
         assert_eq!(state.current_built_at_secs(), 1100);
         assert_eq!(state.current_nonunique_version(), 1100);
+    }
+
+    #[test]
+    fn commit_assembled_with_versions_rejects_uninitialized_warming_state() {
+        let state = AppState::new_warming();
+        assert!(!state.is_ready());
+        assert_eq!(
+            state.commit_assembled_with_versions(snapshot_with_index(100), 100, 0),
+            None
+        );
+        assert!(!state.is_ready());
+        assert!(state.snapshot().is_none());
+        assert_eq!(state.current_built_at_secs(), 0);
+
+        // Only install_initial_snapshot may publish the initial snapshot.
+        assert!(state.install_initial_snapshot(snapshot_with_index(100)));
+        assert!(state.is_ready());
+        assert_eq!(
+            state.commit_assembled_with_versions(snapshot_with_index(200), 200, 0),
+            Some((100, 200, false))
+        );
     }
 }

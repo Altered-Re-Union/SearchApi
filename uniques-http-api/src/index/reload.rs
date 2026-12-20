@@ -15,7 +15,7 @@ use tokio::time::MissedTickBehavior;
 use crate::config::{IndexSourceKind, Settings};
 use crate::http::state::AppState;
 use crate::index::loader::{
-    load_bundle_from_http, load_bundle_from_local_path, HttpIndexClient,
+    load_bundle_from_http, load_bundle_from_local_path, HttpIndexClient, IndexVersionSidecar,
 };
 #[cfg(feature = "gcs")]
 use crate::index::loader::{load_bundle_from_object_store, ObjectStoreIndexClient};
@@ -24,8 +24,9 @@ use crate::index::QuerySnapshot;
 pub use disk::DiskIndexSource;
 pub use http::HttpIndexSource;
 pub use nonunique::{
-    reload_nonunique_once, spawn_nonunique_hot_reload, NonUniqueOverlaySource,
+    reload_nonunique_once, spawn_nonunique_hot_reload, HttpNonUniqueSource, NonUniqueOverlaySource,
 };
+pub(crate) use nonunique::spawn_nonunique_hot_reload_task;
 #[cfg(feature = "gcs")]
 pub use remote::RemoteIndexSource;
 pub use source::IndexSource;
@@ -48,12 +49,33 @@ impl IndexSource for AnyIndexSource {
         }
     }
 
+    fn read_version_with_sidecar(&self) -> Result<(u64, Option<IndexVersionSidecar>)> {
+        match self {
+            Self::Disk(source) => source.read_version_with_sidecar(),
+            Self::Http(source) => source.read_version_with_sidecar(),
+            #[cfg(feature = "gcs")]
+            Self::Remote(source) => source.read_version_with_sidecar(),
+        }
+    }
+
     fn load_bundle(&self) -> Result<crate::index::loader::LoadedIndexBundle> {
         match self {
             Self::Disk(source) => source.load_bundle(),
             Self::Http(source) => source.load_bundle(),
             #[cfg(feature = "gcs")]
             Self::Remote(source) => source.load_bundle(),
+        }
+    }
+
+    fn load_bundle_with_sidecar(
+        &self,
+        sidecar: Option<&IndexVersionSidecar>,
+    ) -> Result<crate::index::loader::LoadedIndexBundle> {
+        match self {
+            Self::Disk(source) => source.load_bundle_with_sidecar(sidecar),
+            Self::Http(source) => source.load_bundle_with_sidecar(sidecar),
+            #[cfg(feature = "gcs")]
+            Self::Remote(source) => source.load_bundle_with_sidecar(sidecar),
         }
     }
 }
@@ -187,6 +209,22 @@ pub fn spawn_hot_reload(
     nonunique_source: Option<NonUniqueOverlaySource>,
     interval_secs: u64,
 ) {
+    drop(spawn_hot_reload_task(
+        state,
+        settings,
+        source,
+        nonunique_source,
+        interval_secs,
+    ));
+}
+
+pub(crate) fn spawn_hot_reload_task(
+    state: Arc<AppState>,
+    settings: Arc<Settings>,
+    source: impl IndexSource + 'static,
+    nonunique_source: Option<NonUniqueOverlaySource>,
+    interval_secs: u64,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
         interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -200,5 +238,5 @@ pub fn spawn_hot_reload(
                 tracing::error!("index hot-reload tick failed: {e:#}");
             }
         }
-    });
+    })
 }

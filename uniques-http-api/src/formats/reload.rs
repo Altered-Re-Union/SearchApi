@@ -1,17 +1,26 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::config::Settings;
-use crate::formats::loader::{load_format_index, read_formats_snapshot_key};
-use crate::formats::source::FormatsSource;
-use crate::http::state::AppState;
+use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
+
+use crate::config::Settings;
+use crate::formats::loader::{load_format_index_from_source, read_formats_snapshot_key};
+use crate::http::state::AppState;
 
 pub fn spawn_formats_hot_reload(
     state: Arc<AppState>,
     settings: Arc<Settings>,
     interval_secs: u64,
 ) {
+    drop(spawn_formats_hot_reload_task(state, settings, interval_secs));
+}
+
+pub(crate) fn spawn_formats_hot_reload_task(
+    state: Arc<AppState>,
+    settings: Arc<Settings>,
+    interval_secs: u64,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
         interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -23,7 +32,7 @@ pub fn spawn_formats_hot_reload(
                 tracing::error!("formats hot-reload tick failed: {e:#}");
             }
         }
-    });
+    })
 }
 
 async fn formats_reload_tick(state: &Arc<AppState>, settings: &Settings) -> anyhow::Result<()> {
@@ -31,9 +40,10 @@ async fn formats_reload_tick(state: &Arc<AppState>, settings: &Settings) -> anyh
         return Ok(());
     };
 
-    let source = FormatsSource::from_config(&formats_settings.source);
+    let source = state.formats_source_for(&formats_settings.source);
+    let source_for_key = source.clone();
     let Some(new_key) =
-        tokio::task::spawn_blocking(move || read_formats_snapshot_key(&source)).await?
+        tokio::task::spawn_blocking(move || read_formats_snapshot_key(&source_for_key)).await?
     else {
         return Ok(());
     };
@@ -48,7 +58,6 @@ async fn formats_reload_tick(state: &Arc<AppState>, settings: &Settings) -> anyh
     }
 
     tracing::info!("formats hot-reload starting: format manifest or rules snapshot changed");
-    let settings = formats_settings.clone();
     let index = Arc::clone(&current.index);
     let nonunique = current.nonunique.clone();
     let expected_index = Arc::clone(&current.index);
@@ -56,7 +65,7 @@ async fn formats_reload_tick(state: &Arc<AppState>, settings: &Settings) -> anyh
     let state = Arc::clone(state);
 
     let new_formats = tokio::task::spawn_blocking(move || {
-        load_format_index(index.as_ref(), nonunique.as_deref(), &settings)
+        load_format_index_from_source(index.as_ref(), nonunique.as_deref(), &source)
     })
     .await?;
 
@@ -187,6 +196,7 @@ mod tests {
             Some(Arc::new(nu)),
             Arc::new(BTreeMap::new()),
             Arc::new(initial_formats),
+            true,
             CollectionStore::new(&settings.collections),
         )));
 

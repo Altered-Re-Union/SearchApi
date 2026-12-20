@@ -218,7 +218,7 @@ pub fn load_format_index(
     load_format_index_from_source(index, nonunique, &FormatsSource::from_config(&settings.source))
 }
 
-fn load_format_index_from_source(
+pub(crate) fn load_format_index_from_source(
     index: &UniquesIndex,
     nonunique: Option<&NonUniqueQueryIndex>,
     source: &FormatsSource,
@@ -313,7 +313,7 @@ pub(crate) fn read_formats_snapshot_key(source: &FormatsSource) -> Option<Format
             (entries, sibling.map(|s| s.digest))
         }
         FormatsSource::Http(http) => {
-            let client = http_client().ok()?;
+            let client = http.http_client().get().ok()?;
             let entries = fetch_manifest(&client, http.manifest_url()).ok()?;
             let sibling = read_sibling_rules_from_http(&client, http).ok()?;
             (entries, sibling.map(|s| s.digest))
@@ -401,15 +401,6 @@ fn load_format_index_from_root(
     merge_loaded_results(results, rules_digest)
 }
 
-const HTTP_TIMEOUT_SECS: u64 = 30;
-
-fn http_client() -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS))
-        .build()
-        .map_err(|e| format!("build http client: {e}"))
-}
-
 fn fetch_text(client: &reqwest::blocking::Client, url: &str) -> Result<String, String> {
     let response = client
         .get(url)
@@ -433,10 +424,10 @@ fn load_format_index_from_http(
     nonunique: Option<&NonUniqueQueryIndex>,
     http: &HttpFormatsSource,
 ) -> FormatIndex {
-    let client = match http_client() {
+    let client = match http.http_client().get() {
         Ok(client) => client,
         Err(e) => {
-            tracing::warn!("formats: {e}");
+            tracing::warn!("formats: {e:#}");
             return FormatIndex::empty();
         }
     };

@@ -30,8 +30,8 @@ enabled = false
 max_post_payload_bytes = 0
 
 [collections]
-# Cache maximum size (32 MB; 32_000_000 bytes)
-max_memory_bytes = 32_000_000
+# Cache maximum size (32 MiB; 33_554_432 bytes)
+max_memory_bytes = 33_554_432
 # Time before cleaning collection after initial POST -- 0 = no limit
 time_to_live_secs = 0
 # Time before cleaning collection after last access -- 0 = no limit

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Cursor, Read};
+use std::io::{BufReader, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -19,9 +19,10 @@ impl TarZstIndexStorage {
         let source_label = path.to_path_buf();
         let file = File::open(&source_label)
             .with_context(|| format!("open archive {}", source_label.display()))?;
-        Self::open_from_reader(file, source_label)
+        Self::open_from_reader(BufReader::with_capacity(64 * 1024, file), source_label)
     }
 
+    #[cfg_attr(not(feature = "gcs"), allow(dead_code))]
     pub fn from_bytes(bytes: &[u8], source_label: impl Into<PathBuf>) -> Result<Self> {
         Self::open_from_reader(Cursor::new(bytes), source_label.into())
     }
@@ -31,7 +32,11 @@ impl TarZstIndexStorage {
     pub fn read_single_entry(path: &Path, target_relative_path: &str) -> Result<Vec<u8>> {
         let file = File::open(path)
             .with_context(|| format!("open archive {}", path.display()))?;
-        Self::read_single_entry_from_reader(file, path, target_relative_path)
+        Self::read_single_entry_from_reader(
+            BufReader::with_capacity(64 * 1024, file),
+            path,
+            target_relative_path,
+        )
     }
 
     pub(crate) fn read_single_entry_from_reader(
@@ -82,7 +87,12 @@ impl TarZstIndexStorage {
     ) -> Result<(HashMap<String, Vec<u8>>, bool)> {
         let file = File::open(path)
             .with_context(|| format!("open archive {}", path.display()))?;
-        Self::read_selected_entries_from_reader(file, path, read_targets, presence_targets)
+        Self::read_selected_entries_from_reader(
+            BufReader::with_capacity(64 * 1024, file),
+            path,
+            read_targets,
+            presence_targets,
+        )
     }
 
     pub(crate) fn read_selected_entries_from_reader(

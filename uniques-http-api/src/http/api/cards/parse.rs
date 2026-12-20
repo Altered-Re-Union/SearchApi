@@ -7,8 +7,10 @@ use index_core::faction_index::Faction;
 
 use crate::collections::{validate_collection_id, CollectionBitmaps, CollectionStore};
 use crate::formats::{FormatIndex, FormatResolveError};
-use crate::http::api::error::{bad_request, collection_not_loaded, internal_server_error, ApiResult};
-use crate::index::text_search::SearchQuery;
+use crate::http::api::error::{
+    bad_request, collection_not_loaded, internal_server_error, map_query_error, ApiResult,
+};
+use crate::index::filters;
 use crate::index::UniquesIndex;
 use super::models::{
     AbilityFilters, CardsRequest, CardsSort, CompareOp, CostPredicate, CostRelation,
@@ -20,8 +22,10 @@ use super::models::{
 /// `collectorNumber[]` lists remain bounded only by the HTTP body limit.
 pub(crate) const MAX_EFFECT_SLOTS: usize = 32;
 pub(crate) const MAX_IDS_PER_BUCKET: usize = 256;
-pub(crate) const MAX_TEXT_QUERY_CHARS: usize = 512;
-pub(crate) const MAX_TEXT_QUERY_TERMS: usize = 32;
+#[cfg(test)]
+pub(crate) const MAX_TEXT_QUERY_CHARS: usize = filters::MAX_TEXT_QUERY_CHARS;
+#[cfg(test)]
+pub(crate) const MAX_TEXT_QUERY_TERMS: usize = filters::MAX_TEXT_QUERY_TERMS;
 pub(crate) const UNIQUE_MAX_MAIN_LINES: u8 = 4;
 
 pub(crate) type QueryMultiMap = HashMap<String, Vec<String>>;
@@ -78,19 +82,7 @@ pub(crate) fn parse_debug_bga_trigram(params: &QueryMultiMap) -> bool {
 }
 
 pub(crate) fn validate_text_query(field: &str, trimmed: &str) -> ApiResult<()> {
-    let char_len = trimmed.chars().count();
-    if char_len > MAX_TEXT_QUERY_CHARS {
-        return Err(bad_request(format!(
-            "parameter '{field}' exceeds maximum length of {MAX_TEXT_QUERY_CHARS} characters"
-        )));
-    }
-    if let Some(parsed) = SearchQuery::parse(trimmed)
-        && parsed.terms().len() > MAX_TEXT_QUERY_TERMS {
-            return Err(bad_request(format!(
-                "parameter '{field}' exceeds maximum of {MAX_TEXT_QUERY_TERMS} search terms"
-            )));
-        }
-    Ok(())
+    filters::validate_text_query(field, trimmed).map_err(map_query_error)
 }
 
 pub(crate) fn parse_collection(params: &QueryMultiMap) -> Option<String> {
@@ -147,14 +139,12 @@ pub(crate) fn resolve_format_filter(
     formats_enabled: bool,
     format_index: &FormatIndex,
 ) -> ApiResult<Option<String>> {
-    let Some(id) = format_id else {
-        return Ok(None);
-    };
-    format_index.validate(&id, formats_enabled).map_err(|e| match e {
-        FormatResolveError::Unknown(u) => bad_request(format!("unknown format '{u}'")),
-        FormatResolveError::Failed => internal_server_error("format failed to load"),
-    })?;
-    Ok(Some(id))
+    filters::validate_format_filter(format_id.as_deref(), formats_enabled, format_index).map_err(
+        |e| match e {
+            FormatResolveError::Unknown(u) => bad_request(format!("unknown format '{u}'")),
+            FormatResolveError::Failed => internal_server_error("format failed to load"),
+        },
+    )
 }
 
 pub(crate) fn parse_request(
@@ -379,13 +369,7 @@ pub(crate) fn parse_collector_numbers(params: &QueryMultiMap) -> Vec<String> {
         }
     }
 
-    let mut out = Vec::new();
-    for value in values {
-        if !out.contains(&value) {
-            out.push(value);
-        }
-    }
-    out
+    filters::dedupe_trimmed(&values, false)
 }
 
 pub(crate) fn parse_id_list(params: &QueryMultiMap, key: &str) -> ApiResult<Vec<u32>> {
@@ -602,13 +586,7 @@ pub(crate) fn parse_refs(params: &QueryMultiMap) -> Vec<String> {
         }
     }
 
-    let mut out = Vec::new();
-    for reference in refs {
-        if !out.contains(&reference) {
-            out.push(reference);
-        }
-    }
-    out
+    filters::dedupe_trimmed(&refs, false)
 }
 
 pub(crate) fn parse_sets(params: &QueryMultiMap) -> ApiResult<Vec<String>> {
@@ -620,7 +598,7 @@ pub(crate) fn parse_sets(params: &QueryMultiMap) -> ApiResult<Vec<String>> {
             for part in v.split(',') {
                 let s = part.trim();
                 if !s.is_empty() {
-                    codes.push(s.to_ascii_uppercase());
+                    codes.push(s.to_string());
                 }
             }
         }
@@ -630,19 +608,13 @@ pub(crate) fn parse_sets(params: &QueryMultiMap) -> ApiResult<Vec<String>> {
             for part in v.split(',') {
                 let s = part.trim();
                 if !s.is_empty() {
-                    codes.push(s.to_ascii_uppercase());
+                    codes.push(s.to_string());
                 }
             }
         }
     }
 
-    let mut out: Vec<String> = Vec::new();
-    for code in codes {
-        if !out.contains(&code) {
-            out.push(code);
-        }
-    }
-    Ok(out)
+    Ok(filters::dedupe_trimmed(&codes, true))
 }
 
 pub(crate) fn parse_cost_u8(field: &str, s: &str) -> ApiResult<u8> {
@@ -757,20 +729,17 @@ pub(crate) fn parse_cost_relation(params: &QueryMultiMap) -> ApiResult<Option<Co
 }
 
 pub(crate) fn parse_sub_types(params: &QueryMultiMap) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut values = Vec::new();
     for key in ["subTypes[]", "subTypes", "cardSubTypes[]", "cardSubTypes"] {
-        if let Some(values) = params.get(key) {
-            for raw in values {
+        if let Some(raw_list) = params.get(key) {
+            for raw in raw_list {
                 for part in raw.split(',') {
-                    let normalized = part.trim().to_ascii_uppercase();
-                    if !normalized.is_empty() && !out.contains(&normalized) {
-                        out.push(normalized);
-                    }
+                    values.push(part.to_string());
                 }
             }
         }
     }
-    out
+    filters::dedupe_trimmed(&values, true)
 }
 
 pub(crate) fn parse_has_no_effect(params: &QueryMultiMap) -> ApiResult<Option<bool>> {

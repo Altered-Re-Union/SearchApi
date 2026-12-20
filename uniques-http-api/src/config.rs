@@ -310,6 +310,11 @@ impl Settings {
     /// Load settings purely from `__`-separated environment variables and in-memory defaults
     /// (without touching `CONFIG_DIR`, `CARGO_MANIFEST_DIR`, TOML files, or the legacy `PORT` env
     /// variable). Intended for embedding `uniques-http-api` inside a larger host server.
+    ///
+    /// Note: `INDEX__SOURCE` defaults to `disk`, so either `INDEX__PATH` (for `disk`/`archive`) or
+    /// `INDEX__HTTP__URL` (with `INDEX__SOURCE=http`) must be set. Validation keeps `validate_reload`
+    /// strict: `INDEX__RELOAD__INTERVAL_SECS` must be unset when `INDEX__RELOAD__ENABLED=false`,
+    /// and `> 0` when `INDEX__RELOAD__ENABLED=true`.
     pub fn from_env() -> Result<Self> {
         load_settings_from_env()
     }
@@ -359,7 +364,7 @@ enabled = false
 max_post_payload_bytes = 0
 
 [collections]
-max_memory_bytes = 32000000
+max_memory_bytes = 33554432
 time_to_live_secs = 0
 time_to_idle_secs = 0
 max_post_payload_bytes = 0
@@ -540,6 +545,7 @@ mod tests {
         assert!(settings.index.object_store.url.is_empty());
         assert!(settings.artists.cardsdata_csv_dir().is_none());
         assert!(settings.http.cors_allowed_origins.is_empty());
+        assert_eq!(settings.collections.max_memory_bytes, 33_554_432);
     }
 
     #[test]
@@ -891,6 +897,7 @@ mod tests {
             Some(Path::new("/tmp/altered-cache"))
         );
         assert_eq!(env_settings.reload_api_key(), Some("k123"));
+        assert_eq!(env_settings.collections.max_memory_bytes, 33_554_432);
 
         let blank_cache_map = std::collections::HashMap::from([
             ("INDEX__SOURCE".to_string(), "http".to_string()),

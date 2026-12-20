@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -96,13 +97,96 @@ pub(crate) fn verify_file_sha256(path: &Path, expected_hex: &str, label: &str) -
     Ok(())
 }
 
+/// Verifies a precomputed lowercase hex digest matches `expected_hex` (trimmed, ASCII
+/// case-insensitive).
+pub(crate) fn verify_digest_hex(actual_hex: &str, expected_hex: &str, label: &str) -> Result<()> {
+    if !actual_hex.eq_ignore_ascii_case(expected_hex.trim()) {
+        bail!("{label} sha256 mismatch: expected {expected_hex}, got {actual_hex}");
+    }
+    Ok(())
+}
+
 /// Builds a blocking `reqwest` client with the given request timeout. Call only inside sync or
-/// `spawn_blocking` contexts; never store on async-runtime structs (dropping it inside Tokio panics).
+/// `spawn_blocking` contexts; never store raw `reqwest::blocking::Client` directly on
+/// async-runtime structs (dropping it inside Tokio panics). Use [`BlockingHttpClient`] instead.
 pub(crate) fn blocking_http_client(timeout_secs: u64) -> Result<reqwest::blocking::Client> {
     reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
         .build()
         .context("build http client")
+}
+
+struct InnerBlockingClient {
+    client: Option<reqwest::blocking::Client>,
+}
+
+impl Drop for InnerBlockingClient {
+    fn drop(&mut self) {
+        let Some(client) = self.client.take() else {
+            return;
+        };
+        // Dropping `reqwest::blocking::Client` on an async Tokio runtime thread panics.
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let _ = std::thread::Builder::new()
+                .name("reqwest-blocking-drop".to_string())
+                .spawn(move || drop(client))
+                .map(|handle| {
+                    let _ = handle.join();
+                });
+        } else {
+            drop(client);
+        }
+    }
+}
+
+/// Reusable, lazily initialized blocking `reqwest` client safe to hold on structs owned by a
+/// Tokio runtime (e.g. `ServerState` / `AppState`). Call [`Self::get`] only inside sync or
+/// `spawn_blocking` contexts; when the last handle drops inside Tokio, the inner client is
+/// dropped on a dedicated helper thread so Tokio never panics.
+#[derive(Clone)]
+pub(crate) struct BlockingHttpClient {
+    timeout_secs: u64,
+    inner: Arc<Mutex<Option<InnerBlockingClient>>>,
+}
+
+impl std::fmt::Debug for BlockingHttpClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BlockingHttpClient")
+            .field("timeout_secs", &self.timeout_secs)
+            .finish()
+    }
+}
+
+impl BlockingHttpClient {
+    pub(crate) fn new(timeout_secs: u64) -> Self {
+        Self {
+            timeout_secs,
+            inner: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub(crate) fn get(&self) -> Result<reqwest::blocking::Client> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref existing) = *guard
+            && let Some(ref client) = existing.client
+        {
+            return Ok(client.clone());
+        }
+        let client = blocking_http_client(self.timeout_secs)?;
+        let handle = client.clone();
+        *guard = Some(InnerBlockingClient {
+            client: Some(client),
+        });
+        Ok(handle)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_initialized(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
 }
 
 #[cfg(test)]

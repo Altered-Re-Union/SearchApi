@@ -8,8 +8,13 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 
 pub use state::{AppState, QuerySnapshot, ServerState};
 
-fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
-    let origins: Vec<HeaderValue> = allowed_origins
+/// Build a [`CorsLayer`] matching the standalone server's CORS policy for `http`.
+///
+/// An empty `cors_allowed_origins` list enables permissive CORS (`Access-Control-Allow-Origin: *`);
+/// a non-empty list restricts allowed origins to those entries.
+pub fn cors_layer(http: &crate::config::HttpSettings) -> CorsLayer {
+    let origins: Vec<HeaderValue> = http
+        .cors_allowed_origins
         .iter()
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
@@ -35,7 +40,7 @@ pub fn internal_reload_router(server: ServerState) -> Router {
 pub fn app(server: ServerState) -> Router {
     let collections = server.settings.collections.clone();
     let cards = server.settings.cards.clone();
-    let cors = build_cors_layer(&server.settings.http.cors_allowed_origins);
+    let cors = cors_layer(&server.settings.http);
     Router::new()
         .merge(admin::router())
         .merge(api::router(&collections, &cards))

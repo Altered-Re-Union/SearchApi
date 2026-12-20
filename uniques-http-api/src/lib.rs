@@ -4,6 +4,7 @@ mod env;
 mod formats;
 pub mod http;
 mod index;
+pub mod runtime;
 
 pub use collections::CollectionStore;
 pub use config::{
@@ -19,7 +20,9 @@ pub use http::api::cards::models::{
     CardSubTypeV2, CardTypeV2, CardV2, CardsSort, CompareOp, CostPredicate, CostRelation, SortDir,
     SortField,
 };
-pub use http::{api_router, app, internal_reload_router, AppState, QuerySnapshot, ServerState};
+pub use http::{
+    api_router, app, cors_layer, internal_reload_router, AppState, QuerySnapshot, ServerState,
+};
 #[cfg(feature = "gcs")]
 pub use index::{
     load_app_state_from_object_store, load_index_from_object_store, ObjectStoreIndexClient,
@@ -31,5 +34,6 @@ pub use index::{
     load_snapshot_from_settings, reload_full_once, reload_nonunique_once, spawn_hot_reload,
     spawn_nonunique_hot_reload, AnyIndexSource, CardLookupError, CardResolveError,
     CardSearchFilter, CardSearchResult, DiskIndexSource, HttpIndexClient, HttpIndexSource,
-    IndexVersionSidecar, KindFilter, NonUniqueOverlaySource, QueryError,
+    HttpNonUniqueSource, IndexVersionSidecar, KindFilter, NonUniqueOverlaySource, QueryError,
 };
+pub use runtime::SearchRuntime;

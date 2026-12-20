@@ -26,7 +26,8 @@ pub(super) async fn reload_tick_locked(
         return Ok(());
     }
     let version_source = source.clone();
-    let remote_version = tokio::task::spawn_blocking(move || version_source.read_version()).await??;
+    let (remote_version, sidecar) =
+        tokio::task::spawn_blocking(move || version_source.read_version_with_sidecar()).await??;
     let current = state.current_built_at_secs();
     if remote_version <= current {
         return Ok(());
@@ -43,7 +44,7 @@ pub(super) async fn reload_tick_locked(
     let artists_settings = settings.artists.clone();
     let collections_settings = settings.collections.clone();
     let (snapshot, base_secs, applied_nu_version) = tokio::task::spawn_blocking(move || {
-        let mut bundle = source.load_bundle()?;
+        let mut bundle = source.load_bundle_with_sidecar(sidecar.as_ref())?;
         let embedded_nu_version = bundle.nonunique.as_ref().map_or(0, |nu| nu.built_at_secs);
         let base_secs = bundle.index.manifest.built_at_secs.max(embedded_nu_version);
         let mut applied_nu_version = embedded_nu_version;
@@ -262,5 +263,87 @@ mod tests {
         assert!(server.app.snapshot().expect("snapshot ready").nonunique.is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn http_reload_tick_fetches_version_json_only_once() {
+        use axum::{routing::get, Router};
+        use crate::index::loader::sidecar::sha256_hex;
+        use crate::index::loader::HttpIndexClient;
+        use crate::index::reload::HttpIndexSource;
+
+        const FIXTURE_INDEX: &str =
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/minimal_index");
+
+        let mut tar_bytes = Vec::new();
+        {
+            let encoder = zstd::Encoder::new(&mut tar_bytes, 0).unwrap();
+            let mut builder = tar::Builder::new(encoder);
+            for entry in std::fs::read_dir(FIXTURE_INDEX).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    continue;
+                }
+                let name = path.file_name().unwrap().to_string_lossy().to_string();
+                let bytes = if name == "manifest.json" {
+                    let mut val: serde_json::Value =
+                        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                    val["built_at_secs"] = serde_json::json!(20);
+                    serde_json::to_vec(&val).unwrap()
+                } else {
+                    std::fs::read(&path).unwrap()
+                };
+                let mut hdr = tar::Header::new_gnu();
+                hdr.set_size(bytes.len() as u64);
+                hdr.set_mode(0o644);
+                hdr.set_cksum();
+                builder.append_data(&mut hdr, name, &bytes[..]).unwrap();
+            }
+            builder.into_inner().unwrap().finish().unwrap();
+        }
+        let sha = sha256_hex(&tar_bytes);
+        let archive = Arc::new(tar_bytes);
+        let version_hits = Arc::new(AtomicUsize::new(0));
+        let v_hits = Arc::clone(&version_hits);
+
+        let app = Router::new()
+            .route(
+                "/search/version.json",
+                get(move || {
+                    v_hits.fetch_add(1, Ordering::SeqCst);
+                    let body = format!(
+                        r#"{{"version":20,"archive_object":"full_index-20.tar.zst","sha256":"{sha}"}}"#
+                    );
+                    async move { body }
+                }),
+            )
+            .route(
+                "/search/full_index-20.tar.zst",
+                get(move || {
+                    let archive = Arc::clone(&archive);
+                    async move { (*archive).clone() }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mock = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let server = test_server(10);
+        let client = HttpIndexClient::new(format!("http://{addr}/search/full_index.tar.zst"));
+        let source = HttpIndexSource::new(client);
+        reload_tick(&server.app, &server.settings, &source, None)
+            .await
+            .unwrap();
+
+        assert_eq!(server.app.current_built_at_secs(), 20);
+        assert_eq!(
+            version_hits.load(Ordering::SeqCst),
+            1,
+            "reload_tick must pass fetched sidecar to load_bundle without re-fetching version.json"
+        );
+
+        mock.abort();
     }
 }
