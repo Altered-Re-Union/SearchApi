@@ -3,6 +3,10 @@ name = "uniques-http-api"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = ["gcs"]
+gcs = ["dep:object_store"]
+
 [dependencies]
 index-core = { path = "../index-core" }
 anyhow.workspace = true
@@ -18,11 +22,13 @@ unicode-normalization = "0.1"
 tar = "0.4"
 zstd = "0.13"
 config = { version = "0.14", features = ["toml"] }
-object_store = { version = "0.12", features = ["gcp"] }
+object_store = { version = "0.12", features = ["gcp"], optional = true }
 sha2 = "0.10"
 bytes = "1"
 mini-moka = "0.10"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

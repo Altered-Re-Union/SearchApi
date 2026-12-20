@@ -1333,13 +1333,12 @@ async fn effects_endpoints_filter_reminders_strip_sentinels_and_validate_kind() 
     let (status, card) = get_json(&state, "/api/v2/card/ALT_CORE_B_AX_02_C").await;
     assert_eq!(status, 200);
     for ab in card["abilities"].as_array().unwrap() {
-        if let Some(cond) = ab.get("condition").and_then(|c| c.as_object()) {
-            if let Some(text) = cond.get("text").and_then(|t| t.as_object()) {
+        if let Some(cond) = ab.get("condition").and_then(|c| c.as_object())
+            && let Some(text) = cond.get("text").and_then(|t| t.as_object()) {
                 for (_, val) in text {
                     assert_ne!(val.as_str(), Some("[]"));
                 }
             }
-        }
     }
 }
 

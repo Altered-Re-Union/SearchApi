@@ -87,39 +87,34 @@ pub fn compact_fields_from_card(card: &CardJson) -> Result<CompactCardFields> {
 
         match elem_type {
             Some("MAIN_COST") => {
-                if let Some(v) = &element.value {
-                    if let Ok(n) = v.parse::<u8>() {
+                if let Some(v) = &element.value
+                    && let Ok(n) = v.parse::<u8>() {
                         main_cost = n;
                     }
-                }
             }
             Some("RECALL_COST") => {
-                if let Some(v) = &element.value {
-                    if let Ok(n) = v.parse::<u8>() {
+                if let Some(v) = &element.value
+                    && let Ok(n) = v.parse::<u8>() {
                         recall_cost = n;
                     }
-                }
             }
             Some("MOUNTAIN_POWER") => {
-                if let Some(v) = &element.value {
-                    if let Ok(n) = v.parse::<u8>() {
+                if let Some(v) = &element.value
+                    && let Ok(n) = v.parse::<u8>() {
                         mountain_power = n;
                     }
-                }
             }
             Some("OCEAN_POWER") => {
-                if let Some(v) = &element.value {
-                    if let Ok(n) = v.parse::<u8>() {
+                if let Some(v) = &element.value
+                    && let Ok(n) = v.parse::<u8>() {
                         ocean_power = n;
                     }
-                }
             }
             Some("FOREST_POWER") => {
-                if let Some(v) = &element.value {
-                    if let Ok(n) = v.parse::<u8>() {
+                if let Some(v) = &element.value
+                    && let Ok(n) = v.parse::<u8>() {
                         forest_power = n;
                     }
-                }
             }
             Some("MAIN_EFFECT") => {
                 for (group_idx, display) in element

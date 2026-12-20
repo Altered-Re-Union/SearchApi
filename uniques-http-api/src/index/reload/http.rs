@@ -15,6 +15,10 @@ impl HttpIndexSource {
     pub fn new(client: HttpIndexClient) -> Self {
         Self { client }
     }
+
+    pub fn client(&self) -> &HttpIndexClient {
+        &self.client
+    }
 }
 
 impl IndexSource for HttpIndexSource {

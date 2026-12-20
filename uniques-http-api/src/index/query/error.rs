@@ -21,4 +21,6 @@ impl std::fmt::Display for QueryError {
     }
 }
 
+impl std::error::Error for QueryError {}
+
 pub type QueryResult<T> = Result<T, QueryError>;

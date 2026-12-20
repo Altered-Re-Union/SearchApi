@@ -141,12 +141,11 @@ impl IdGdCatalogBuilder {
             if alias == canonical {
                 continue;
             }
-            if let Some(removed) = self.entries.remove(&alias) {
-                if let Some(target) = self.entries.get_mut(&canonical) {
+            if let Some(removed) = self.entries.remove(&alias)
+                && let Some(target) = self.entries.get_mut(&canonical) {
                     target.seen_main |= removed.seen_main;
                     target.seen_echo |= removed.seen_echo;
                 }
-            }
         }
 
         for (canonical, dups) in duplicated {

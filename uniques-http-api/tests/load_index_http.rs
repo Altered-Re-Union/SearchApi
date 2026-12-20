@@ -82,7 +82,7 @@ fn loads_minimal_fixture_from_http() {
     let client = HttpIndexClient::new(url);
     let state = load_index_from_http(&client).expect("load from http");
 
-    let index = state.index();
+    let index = state.index().expect("index ready");
     assert_eq!(index.catalog().set, "TEST");
     assert_eq!(index.catalog().total_bit_span, 1);
     assert!(!index.effects_body().is_empty());

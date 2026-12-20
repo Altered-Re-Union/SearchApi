@@ -7,16 +7,17 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use index_core::artist_credits::ArtistCreditsFile;
 use index_core::family_catalog::FamilyCatalogEntry;
+#[cfg(feature = "gcs")]
 use object_store::path::Path as ObjectPath;
+#[cfg(feature = "gcs")]
 use object_store::ObjectStore;
 use reqwest::StatusCode;
 use tokio::time::MissedTickBehavior;
 
 use crate::config::{IndexSourceKind, Settings};
 use crate::http::state::AppState;
-use crate::index::loader::object_store::IndexVersionSidecar;
 use crate::index::loader::sidecar::{
-    blocking_http_client, safe_archive_name, sibling_base_url, verify_sha256,
+    blocking_http_client, safe_archive_name, sibling_base_url, verify_sha256, IndexVersionSidecar,
 };
 use crate::index::loader::{
     load_artist_credits_file, load_family_catalog, load_nonunique_index, NonUniqueQueryIndex,
@@ -43,6 +44,7 @@ pub enum NonUniqueOverlaySource {
     Http {
         base_url: String,
     },
+    #[cfg(feature = "gcs")]
     ObjectStore {
         store: Arc<dyn ObjectStore>,
         prefix: ObjectPath,
@@ -104,6 +106,7 @@ impl NonUniqueOverlaySource {
         }
     }
 
+    #[cfg(feature = "gcs")]
     fn from_object_store_url(url: &str) -> Result<Self> {
         let parsed = url::Url::parse(url).with_context(|| format!("parse nonunique url {url}"))?;
         let (store, prefix) = object_store::parse_url(&parsed)
@@ -115,10 +118,18 @@ impl NonUniqueOverlaySource {
         })
     }
 
+    #[cfg(not(feature = "gcs"))]
+    fn from_object_store_url(url: &str) -> Result<Self> {
+        anyhow::bail!(
+            "object_store nonunique overlay ({url}) requires the 'gcs' feature on uniques-http-api"
+        )
+    }
+
     pub(crate) fn label(&self) -> String {
         match self {
             Self::Disk { dir } => dir.join(NONUNIQUE_ARCHIVE_OBJECT).display().to_string(),
             Self::Http { base_url } => format!("{base_url}/{NONUNIQUE_ARCHIVE_OBJECT}"),
+            #[cfg(feature = "gcs")]
             Self::ObjectStore { source_url, .. } => {
                 format!(
                     "{}/{}",
@@ -162,6 +173,7 @@ impl NonUniqueOverlaySource {
                     serde_json::from_slice(&bytes).with_context(|| format!("parse {url}"))?;
                 Ok(Some(sidecar))
             }
+            #[cfg(feature = "gcs")]
             Self::ObjectStore { store, prefix, .. } => {
                 let store = Arc::clone(store);
                 let path = prefix.child(NONUNIQUE_VERSION_OBJECT);
@@ -205,6 +217,7 @@ impl NonUniqueOverlaySource {
                     .with_context(|| format!("read {url}"))?
                     .to_vec()
             }
+            #[cfg(feature = "gcs")]
             Self::ObjectStore { store, prefix, .. } => {
                 let store = Arc::clone(store);
                 let path = prefix.child(archive_name);
@@ -239,7 +252,7 @@ impl NonUniqueOverlaySource {
         }
         let version = sidecar.version;
         let bytes = self.fetch_archive_bytes_sync(&sidecar)?;
-        let storage = TarZstIndexStorage::from_bytes(&bytes, &self.label())?;
+        let storage = TarZstIndexStorage::from_bytes(&bytes, self.label())?;
         let nonunique = load_nonunique_index(&storage)?
             .context("nonunique archive does not contain nonunique/ index files")?;
         let families = load_family_catalog(&storage)?;
@@ -253,6 +266,7 @@ impl NonUniqueOverlaySource {
     }
 }
 
+#[cfg(feature = "gcs")]
 fn block_on<F, T>(fut: F) -> T
 where
     F: std::future::Future<Output = T> + Send + 'static,
@@ -276,6 +290,9 @@ pub(crate) async fn reload_nonunique_inner(
     settings: &Settings,
     source: &NonUniqueOverlaySource,
 ) -> Result<Option<(u64, u64)>> {
+    if !state.is_ready() {
+        return Ok(None);
+    }
     let current = state.current_nonunique_version();
     let started = std::time::Instant::now();
     let src = source.clone();
@@ -285,7 +302,7 @@ pub(crate) async fn reload_nonunique_inner(
         return Ok(None);
     };
 
-    eprintln!(
+    tracing::info!(
         "nonunique hot-reload applying: version {current} -> {} ({})",
         overlay.version,
         source.label()
@@ -300,7 +317,7 @@ pub(crate) async fn reload_nonunique_inner(
     )?;
 
     if let Some((old_v, new_v)) = result {
-        eprintln!(
+        tracing::info!(
             "nonunique hot-reloaded: version {old_v} -> {new_v} (loaded in {:.2}s)",
             started.elapsed().as_secs_f64()
         );
@@ -332,7 +349,7 @@ pub fn spawn_nonunique_hot_reload(
         loop {
             interval.tick().await;
             if let Err(e) = reload_nonunique_once(&state, &settings, &source).await {
-                eprintln!("nonunique hot-reload tick failed: {e:#}");
+                tracing::error!("nonunique hot-reload tick failed: {e:#}");
             }
         }
     });
@@ -344,7 +361,7 @@ mod tests {
 
     #[test]
     fn disk_source_returns_none_when_version_file_absent() {
-        let dir = PathBuf::from(std::env::temp_dir()).join("nonunique-missing-dir-test");
+        let dir = std::env::temp_dir().join("nonunique-missing-dir-test");
         let src = NonUniqueOverlaySource::Disk { dir };
         assert!(src.fetch_version_sync().unwrap().is_none());
     }

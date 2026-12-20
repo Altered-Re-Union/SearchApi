@@ -254,14 +254,13 @@ impl NonUniqueQueryIndex {
         for i in 0..total {
             let mut per_loc = BTreeMap::new();
             let mut keys_per_loc = BTreeMap::new();
-            if let Some(meta) = self.prints.get(i) {
-                if let Some(fam) = families.get(&meta.card_family_id) {
+            if let Some(meta) = self.prints.get(i)
+                && let Some(fam) = families.get(&meta.card_family_id) {
                     for (loc, raw) in &fam.name {
                         per_loc.insert(loc.clone(), normalize_name_for_search(raw));
                         keys_per_loc.insert(loc.clone(), search_key(raw));
                     }
                 }
-            }
             norm_names.push(per_loc);
             search_keys.push(keys_per_loc);
         }

@@ -22,6 +22,9 @@ pub(super) async fn reload_tick_locked(
     nonunique_source: Option<&NonUniqueOverlaySource>,
     _reload_guard: &tokio::sync::MutexGuard<'_, ()>,
 ) -> anyhow::Result<()> {
+    if !state.is_ready() {
+        return Ok(());
+    }
     let version_source = source.clone();
     let remote_version = tokio::task::spawn_blocking(move || version_source.read_version()).await??;
     let current = state.current_built_at_secs();
@@ -29,7 +32,7 @@ pub(super) async fn reload_tick_locked(
         return Ok(());
     }
 
-    eprintln!(
+    tracing::info!(
         "index hot-reload starting: version {current} -> {remote_version} (loading index...)"
     );
     let started = std::time::Instant::now();
@@ -59,7 +62,7 @@ pub(super) async fn reload_tick_locked(
                 }
                 Ok(None) => {}
                 Err(err) => {
-                    eprintln!(
+                    tracing::warn!(
                         "index hot-reload nonunique overlay merge skipped ({}): {err:#}",
                         nu_src.label()
                     );
@@ -81,20 +84,18 @@ pub(super) async fn reload_tick_locked(
 
     match state.commit_assembled_with_versions(snapshot, base_secs, applied_nu_version) {
         Some((old_secs, new_secs, needs_overlay_catchup)) => {
-            eprintln!(
+            tracing::info!(
                 "index hot-reloaded: version {old_secs} -> {new_secs} (loaded in {:.2}s, nonunique_version={applied_nu_version})",
                 elapsed.as_secs_f64()
             );
-            if needs_overlay_catchup {
-                if let Some(nu_src) = nonunique_source {
-                    if let Err(err) = reload_nonunique_inner(state, settings, nu_src).await {
-                        eprintln!("nonunique catch-up after full reload failed: {err:#}");
+            if needs_overlay_catchup
+                && let Some(nu_src) = nonunique_source
+                    && let Err(err) = reload_nonunique_inner(state, settings, nu_src).await {
+                        tracing::error!("nonunique catch-up after full reload failed: {err:#}");
                     }
-                }
-            }
         }
         None => {
-            eprintln!(
+            tracing::info!(
                 "index hot-reload skipped after load: version still {current} (loaded in {:.2}s, another swap won)",
                 elapsed.as_secs_f64()
             );
@@ -258,7 +259,7 @@ mod tests {
         // Base archive version stays 20 while the newer overlay (30) is merged into the snapshot.
         assert_eq!(server.app.current_built_at_secs(), 20);
         assert_eq!(server.app.current_nonunique_version(), 30);
-        assert!(server.app.snapshot().nonunique.is_some());
+        assert!(server.app.snapshot().expect("snapshot ready").nonunique.is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

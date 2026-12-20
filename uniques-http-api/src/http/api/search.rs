@@ -31,7 +31,7 @@ use crate::http::api::cards::parse::{
     validate_text_query,
     QueryMultiMap,
 };
-use crate::http::api::error::{bad_request, map_query_error, ApiResult};
+use crate::http::api::error::{bad_request, map_query_error, require_snapshot, ApiResult};
 use crate::http::ServerState;
 use crate::index::loader::{faction_sort_rank, normalize_name_for_search, set_release_rank};
 use crate::index::{
@@ -100,7 +100,7 @@ async fn post_search(
 }
 
 fn respond_search(server: &ServerState, params: &QueryMultiMap) -> ApiResult<Json<SearchResponse>> {
-    let snapshot = server.app.snapshot();
+    let snapshot = require_snapshot(&server.app)?;
     let formats_enabled = server
         .settings
         .formats
@@ -196,7 +196,7 @@ async fn post_facets(
 }
 
 fn respond_facets(server: &ServerState, params: &QueryMultiMap) -> ApiResult<Json<FacetsResponse>> {
-    let snapshot = server.app.snapshot();
+    let snapshot = require_snapshot(&server.app)?;
     let formats_enabled = server
         .settings
         .formats
@@ -239,12 +239,12 @@ fn count_by_value(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PickedCard {
+pub(crate) enum PickedCard {
     NonUnique(u32),
     Unique(u32),
 }
 
-fn select_page(
+pub(crate) fn select_page(
     unique: &UniquesIndex,
     nonunique: Option<&NonUniqueQueryIndex>,
     u_bitmap: &RoaringBitmap,
@@ -373,27 +373,24 @@ fn page_by_stat(
         if out.len() >= limit {
             break;
         }
-        if !nu_bitmap.is_empty() {
-            if let Some(nu_sub) = nu_buckets.and_then(|b| b.get(&value)) {
+        if !nu_bitmap.is_empty()
+            && let Some(nu_sub) = nu_buckets.and_then(|b| b.get(&value)) {
                 let matched = nu_bitmap & nu_sub;
                 push_slice(&mut out, &mut remaining_skip, &matched, PickedCard::NonUnique);
             }
-        }
-        if !u_bitmap.is_empty() && out.len() < limit {
-            if let Some(u_sub) = u_buckets.and_then(|b| b.get(value as usize)) {
+        if !u_bitmap.is_empty() && out.len() < limit
+            && let Some(u_sub) = u_buckets.and_then(|b| b.get(value as usize)) {
                 let matched = u_bitmap & u_sub;
                 push_slice(&mut out, &mut remaining_skip, &matched, PickedCard::Unique);
             }
-        }
     }
 
     // NULLS LAST: Heroes, Spells, Landmarks, Tokens without this stat always come after 0..=15.
-    if out.len() < limit && !nu_bitmap.is_empty() {
-        if let Some(missing) = nonunique.and_then(|nu| nu.stat_missing.get(nu_stat)) {
+    if out.len() < limit && !nu_bitmap.is_empty()
+        && let Some(missing) = nonunique.and_then(|nu| nu.stat_missing.get(nu_stat)) {
             let matched = nu_bitmap & missing;
             push_slice(&mut out, &mut remaining_skip, &matched, PickedCard::NonUnique);
         }
-    }
 
     out
 }
@@ -820,11 +817,10 @@ fn window_across(
     let mut picked_first = Vec::new();
     let mut picked_second = Vec::new();
 
-    if offset < first_len {
-        if let Some(start) = first.select(offset as u32) {
+    if offset < first_len
+        && let Some(start) = first.select(offset as u32) {
             picked_first.extend(first.range(start..).take(limit));
         }
-    }
 
     let remaining = limit - picked_first.len();
     if remaining > 0 {
@@ -1134,11 +1130,10 @@ fn parse_keywords(params: &QueryMultiMap) -> Vec<String> {
             "SUPPORT" => Some("ECHO".to_string()),
             _ => canonical_keyword(&upper),
         };
-        if let Some(canon) = mapped {
-            if !out.contains(&canon) {
+        if let Some(canon) = mapped
+            && !out.contains(&canon) {
                 out.push(canon);
             }
-        }
     }
     out
 }

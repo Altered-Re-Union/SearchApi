@@ -21,8 +21,11 @@ pub struct ServerState {
 }
 
 /// Axum shared state; holds the loaded index, format filters, and collections.
+///
+/// Supports both immediate initialization ([`AppState::new`]) and non-blocking background warmup
+/// ([`AppState::new_warming`] followed by [`AppState::install_initial_snapshot`]).
 pub struct AppState {
-    query: RwLock<Arc<QuerySnapshot>>,
+    query: RwLock<Option<Arc<QuerySnapshot>>>,
     base_built_at_secs: AtomicU64,
     nonunique_version: AtomicU64,
     full_reload_lock: tokio::sync::Mutex<()>,
@@ -30,19 +33,60 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub(crate) fn new(snapshot: QuerySnapshot) -> Self {
+    pub fn new(snapshot: QuerySnapshot) -> Self {
         let base_built_at_secs = snapshot.effective_built_at_secs();
         let initial_nu_version = snapshot
             .nonunique
             .as_ref()
             .map_or(0, |nu| nu.built_at_secs);
         Self {
-            query: RwLock::new(Arc::new(snapshot)),
+            query: RwLock::new(Some(Arc::new(snapshot))),
             base_built_at_secs: AtomicU64::new(base_built_at_secs),
             nonunique_version: AtomicU64::new(initial_nu_version),
             full_reload_lock: tokio::sync::Mutex::new(()),
             full_reload_waiting: AtomicBool::new(false),
         }
+    }
+
+    /// Create an empty state in warming-up mode so an embedding server can bind HTTP immediately
+    /// while loading the search index in a background task. `/api/v2/*` handlers return
+    /// `503 Service Unavailable` (`Retry-After: 2`, `{"error":"index_warming_up"}`) until
+    /// [`AppState::install_initial_snapshot`] is called.
+    pub fn new_warming() -> Self {
+        Self {
+            query: RwLock::new(None),
+            base_built_at_secs: AtomicU64::new(0),
+            nonunique_version: AtomicU64::new(0),
+            full_reload_lock: tokio::sync::Mutex::new(()),
+            full_reload_waiting: AtomicBool::new(false),
+        }
+    }
+
+    /// Populate a warming [`AppState`] with its initial [`QuerySnapshot`].
+    ///
+    /// Returns `true` if installed, or `false` if a snapshot was already present (leaving the
+    /// active snapshot untouched).
+    pub fn install_initial_snapshot(&self, snapshot: QuerySnapshot) -> bool {
+        let mut guard = self.query.write().expect("query lock poisoned");
+        if guard.is_some() {
+            return false;
+        }
+        let base_built_at_secs = snapshot.effective_built_at_secs();
+        let initial_nu_version = snapshot
+            .nonunique
+            .as_ref()
+            .map_or(0, |nu| nu.built_at_secs);
+        *guard = Some(Arc::new(snapshot));
+        self.base_built_at_secs
+            .store(base_built_at_secs, Ordering::Release);
+        self.nonunique_version
+            .store(initial_nu_version, Ordering::Release);
+        true
+    }
+
+    /// Returns `true` once a [`QuerySnapshot`] is installed and ready to serve queries.
+    pub fn is_ready(&self) -> bool {
+        self.query.read().expect("query lock poisoned").is_some()
     }
 
     /// Build state with an index and empty format catalog (tests / formats disabled).
@@ -63,19 +107,19 @@ impl AppState {
         ))
     }
 
-    pub fn snapshot(&self) -> Arc<QuerySnapshot> {
+    pub fn snapshot(&self) -> Option<Arc<QuerySnapshot>> {
         self.query
             .read()
             .expect("query lock poisoned")
             .clone()
     }
 
-    pub fn index(&self) -> Arc<UniquesIndex> {
-        Arc::clone(&self.snapshot().index)
+    pub fn index(&self) -> Option<Arc<UniquesIndex>> {
+        self.snapshot().map(|s| Arc::clone(&s.index))
     }
 
-    pub fn formats(&self) -> Arc<FormatIndex> {
-        Arc::clone(&self.snapshot().formats)
+    pub fn formats(&self) -> Option<Arc<FormatIndex>> {
+        self.snapshot().map(|s| Arc::clone(&s.formats))
     }
 
     pub fn current_built_at_secs(&self) -> u64 {
@@ -116,7 +160,9 @@ impl AppState {
             return Ok(None);
         }
 
-        let current = self.snapshot();
+        let Some(current) = self.snapshot() else {
+            return Ok(None);
+        };
         let expected_index = Arc::clone(&current.index);
         let new_families = match families {
             Some(map) => Arc::new(map),
@@ -143,18 +189,22 @@ impl AppState {
         };
 
         let mut guard = self.query.write().expect("query lock poisoned");
+        let Some(active) = guard.as_ref() else {
+            return Ok(None);
+        };
         let old_version = self.nonunique_version.load(Ordering::Acquire);
-        if version <= old_version || !Arc::ptr_eq(&guard.index, &expected_index) {
+        if version <= old_version || !Arc::ptr_eq(&active.index, &expected_index) {
             return Ok(None);
         }
 
-        *guard = Arc::new(QuerySnapshot::from_parts(
-            Arc::clone(&guard.index),
+        let next = Arc::new(QuerySnapshot::from_parts(
+            Arc::clone(&active.index),
             Some(Arc::new(nonunique)),
             new_families,
             new_formats,
-            guard.collections.clone(),
+            active.collections.clone(),
         ));
+        *guard = Some(next);
         self.nonunique_version.store(version, Ordering::Release);
         Ok(Some((old_version, version)))
     }
@@ -175,9 +225,9 @@ impl AppState {
     ) -> Option<(u64, u64, bool)> {
         let mut guard = self.query.write().expect("query lock poisoned");
         let old_base_secs = self.base_built_at_secs.load(Ordering::Acquire);
-        if base_secs > old_base_secs {
+        if guard.is_none() || base_secs > old_base_secs {
             let prev_nu = self.nonunique_version.load(Ordering::Acquire);
-            *guard = Arc::new(snapshot);
+            *guard = Some(Arc::new(snapshot));
             self.base_built_at_secs.store(base_secs, Ordering::Release);
             self.nonunique_version
                 .store(applied_nu_version, Ordering::Release);
@@ -212,8 +262,11 @@ impl AppState {
         new_formats: Arc<FormatIndex>,
     ) -> bool {
         let mut guard = self.query.write().expect("query lock poisoned");
-        let same_unique = Arc::ptr_eq(&guard.index, expected_index);
-        let same_nonunique = match (guard.nonunique.as_ref(), expected_nonunique) {
+        let Some(active) = guard.as_ref() else {
+            return false;
+        };
+        let same_unique = Arc::ptr_eq(&active.index, expected_index);
+        let same_nonunique = match (active.nonunique.as_ref(), expected_nonunique) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
@@ -221,9 +274,9 @@ impl AppState {
         if !same_unique || !same_nonunique {
             return false;
         }
-        let mut next = (**guard).clone();
+        let mut next = (**active).clone();
         next.formats = new_formats;
-        *guard = Arc::new(next);
+        *guard = Some(Arc::new(next));
         true
     }
 }
@@ -333,32 +386,32 @@ mod tests {
         use crate::collections::CollectionBitmaps;
 
         let state = AppState::new(snapshot_with_index(10));
-        state.snapshot().collections.insert(
+        state.snapshot().unwrap().collections.insert(
             "deck",
             Arc::new(CollectionBitmaps {
                 unique: RoaringBitmap::from_iter([1]),
                 nonunique: RoaringBitmap::new(),
             }),
         );
-        assert!(state.snapshot().collections.contains("deck"));
+        assert!(state.snapshot().unwrap().collections.contains("deck"));
 
         state
             .commit_assembled_if_newer(snapshot_with_index(20))
             .expect("swapped");
 
-        assert!(!state.snapshot().collections.contains("deck"));
+        assert!(!state.snapshot().unwrap().collections.contains("deck"));
     }
 
     #[test]
     fn swap_formats_if_same_index_rejects_stale_formats_reload() {
         let state = AppState::new(snapshot_with_index(10));
-        let snap10 = state.snapshot();
+        let snap10 = state.snapshot().unwrap();
 
         // Concurrent index hot-reload advances built_at_secs from 10 to 20.
         state
             .commit_assembled_if_newer(snapshot_with_index(20))
             .expect("swapped to 20");
-        let snap20 = state.snapshot();
+        let snap20 = state.snapshot().unwrap();
 
         let mut stale_formats = FormatIndex::empty();
         stale_formats
@@ -373,7 +426,7 @@ mod tests {
             "formats built against index v10 must not clobber index v20"
         );
         assert_eq!(state.current_built_at_secs(), 20);
-        assert!(state.formats().manifest_versions.is_empty());
+        assert!(state.formats().unwrap().manifest_versions.is_empty());
 
         // Even a distinct Arc with the exact same built_at_secs (20) must be rejected.
         let other_v20 = Arc::new(minimal_index(20));
@@ -391,7 +444,36 @@ mod tests {
             snap20.nonunique.as_ref(),
             Arc::new(fresh_formats),
         ));
-        assert_eq!(state.formats().manifest_versions.get("frontier"), Some(&100));
+        assert_eq!(
+            state.formats().unwrap().manifest_versions.get("frontier"),
+            Some(&100)
+        );
+    }
+
+    #[test]
+    fn warming_state_transitions_to_ready_once_via_install_initial_snapshot() {
+        let state = AppState::new_warming();
+        assert!(!state.is_ready());
+        assert!(state.snapshot().is_none());
+        assert!(state.index().is_none());
+        assert!(state.formats().is_none());
+        assert_eq!(state.current_built_at_secs(), 0);
+
+        assert!(state.install_initial_snapshot(snapshot_with_index(42)));
+        assert!(state.is_ready());
+        assert!(state.snapshot().is_some());
+        assert_eq!(state.current_built_at_secs(), 42);
+
+        // Second call does not overwrite the installed snapshot.
+        assert!(!state.install_initial_snapshot(snapshot_with_index(99)));
+        assert_eq!(state.current_built_at_secs(), 42);
+
+        // Hot-reload still works normally after warmup completes.
+        assert_eq!(
+            state.commit_assembled_if_newer(snapshot_with_index(100)),
+            Some((42, 100))
+        );
+        assert_eq!(state.current_built_at_secs(), 100);
     }
 
     #[test]

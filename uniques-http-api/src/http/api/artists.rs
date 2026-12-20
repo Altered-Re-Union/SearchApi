@@ -11,8 +11,9 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::Serialize;
 
-use crate::http::ServerState;
+use crate::http::api::error::{require_snapshot, ApiResult};
 use crate::http::state::QuerySnapshot;
+use crate::http::ServerState;
 
 pub fn router() -> Router<ServerState> {
     Router::new().route("/api/v2/artists", get(get_artists))
@@ -23,10 +24,11 @@ pub(crate) struct ArtistsResponse {
     artists: Vec<String>,
 }
 
-async fn get_artists(State(server): State<ServerState>) -> Json<ArtistsResponse> {
-    Json(ArtistsResponse {
-        artists: distinct_artists(&server.app.snapshot()),
-    })
+async fn get_artists(State(server): State<ServerState>) -> ApiResult<Json<ArtistsResponse>> {
+    let snapshot = require_snapshot(&server.app)?;
+    Ok(Json(ArtistsResponse {
+        artists: distinct_artists(&snapshot),
+    }))
 }
 
 /// Searchable names of the distinct credits used by indexed cards, without empty values,

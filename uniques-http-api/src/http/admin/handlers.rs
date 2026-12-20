@@ -2,11 +2,12 @@ use std::sync::Arc;
 
 use axum::{
     extract::State,
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::IntoResponse,
     Json,
 };
 use serde::Serialize;
+use serde_json::json;
 
 use crate::http::{AppState, ServerState};
 use crate::index::{reload_full_locked, reload_nonunique_once};
@@ -90,7 +91,7 @@ fn spawn_full_reload(server: &ServerState) {
         )
         .await
         {
-            eprintln!("internal_reload full index failed: {err:#}");
+            tracing::error!("internal_reload full index failed: {err:#}");
         }
     });
 }
@@ -109,6 +110,15 @@ pub async fn internal_reload(
         .unwrap_or("");
     if !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
         return StatusCode::UNAUTHORIZED.into_response();
+    }
+
+    if !server.app.is_ready() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, "2")],
+            Json(json!({ "error": "index_warming_up" })),
+        )
+            .into_response();
     }
 
     let previous_version = server.app.current_nonunique_version();
@@ -142,7 +152,7 @@ pub async fn internal_reload(
             )
                 .into_response(),
             Err(err) => {
-                eprintln!("internal_reload failed: {err:#}");
+                tracing::error!("internal_reload failed: {err:#}");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("reload failed: {err}"),

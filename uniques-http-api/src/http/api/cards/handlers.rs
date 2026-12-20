@@ -4,7 +4,7 @@ use axum::Json;
 use crate::http::api::cards::parse::{
     parse_debug_bga_trigram, parse_query_multimap, parse_request, QueryMultiMap,
 };
-use crate::http::api::error::{bad_request, map_query_error, not_found, ApiResult};
+use crate::http::api::error::{bad_request, map_query_error, not_found, require_snapshot, ApiResult};
 use crate::http::ServerState;
 use crate::index::{
     build_bitmap, cards_from_indices, families_from_bitmap, page_cards_v2_sorted,
@@ -17,10 +17,10 @@ pub async fn get_card_v2(
     Path(reference): Path<String>,
     RawQuery(query): RawQuery,
 ) -> ApiResult<Json<CardV2>> {
+    let snapshot = require_snapshot(&server.app)?;
     let params = parse_query_multimap(query.as_deref())?;
     let debug_bga_trigram = parse_debug_bga_trigram(&params);
 
-    let snapshot = server.app.snapshot();
     let card = snapshot
         .card_by_reference(&reference, debug_bga_trigram)
         .map_err(|err| match err {
@@ -54,7 +54,7 @@ pub async fn post_cards_v2(
 }
 
 fn respond_cards(server: &ServerState, params: &QueryMultiMap) -> ApiResult<Json<CardsResponse>> {
-    let snapshot = server.app.snapshot();
+    let snapshot = require_snapshot(&server.app)?;
     let index = snapshot.index.as_ref();
     let formats = snapshot.formats.as_ref();
     let formats_enabled = server

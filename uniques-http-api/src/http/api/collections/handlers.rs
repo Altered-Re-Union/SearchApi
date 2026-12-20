@@ -5,7 +5,7 @@ use axum::Json;
 use serde::Serialize;
 
 use crate::collections::{build_collection_bitmaps, parse_refs_body, validate_collection_id};
-use crate::http::api::error::{bad_request, internal_server_error, ApiResult};
+use crate::http::api::error::{bad_request, internal_server_error, require_snapshot, ApiResult};
 use crate::http::ServerState;
 
 #[derive(Debug, Serialize)]
@@ -19,9 +19,9 @@ pub async fn post_collection(
     Path(collection_id): Path<String>,
     body: String,
 ) -> ApiResult<Json<PostCollectionResponse>> {
+    let snapshot = require_snapshot(&server.app)?;
     validate_collection_id(&collection_id).map_err(bad_request)?;
 
-    let snapshot = server.app.snapshot();
     let snap_for_build = Arc::clone(&snapshot);
     let build_res = tokio::task::spawn_blocking(move || {
         let refs = parse_refs_body(&body);

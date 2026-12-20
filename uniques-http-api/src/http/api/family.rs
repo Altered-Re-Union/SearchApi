@@ -17,7 +17,7 @@ use serde::Serialize;
 
 use crate::http::ServerState;
 
-use super::error::{bad_request, not_found, ApiResult};
+use super::error::{bad_request, not_found, require_snapshot, ApiResult};
 
 pub fn router() -> Router<ServerState> {
     Router::new().route("/api/v2/family/{id}", get(get_family))
@@ -72,8 +72,8 @@ async fn get_family(
     Path(id): Path<i64>,
     RawQuery(query): RawQuery,
 ) -> ApiResult<Json<FamilyResponse>> {
+    let snapshot = require_snapshot(&server.app)?;
     let (page, limit) = parse_page_limit(query.as_deref())?;
-    let snapshot = server.app.snapshot();
     let family = snapshot
         .family_page(id, page, limit)
         .ok_or_else(|| not_found(format!("family {id} not found")))?;

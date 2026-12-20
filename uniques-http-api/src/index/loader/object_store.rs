@@ -4,21 +4,10 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use object_store::path::Path as ObjectPath;
 use object_store::{GetOptions, ObjectStore};
-use serde::{Deserialize, Serialize};
 
 use super::archive::TarZstIndexStorage;
 use super::sidecar::verify_sha256;
-
-pub const VERSION_OBJECT: &str = "version.json";
-pub const ARCHIVE_OBJECT: &str = "full_index.tar.zst";
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct IndexVersionSidecar {
-    pub version: u64,
-    pub archive_object: String,
-    #[serde(default)]
-    pub sha256: Option<String>,
-}
+pub use super::sidecar::{IndexVersionSidecar, ARCHIVE_OBJECT, VERSION_OBJECT};
 
 #[derive(Debug, Clone)]
 pub struct VersionFetch {
@@ -151,9 +140,10 @@ impl ObjectStoreIndexClient {
     fn archive_object_path(&self, sidecar: &IndexVersionSidecar) -> Result<ObjectPath> {
         let expected = self.expected_archive_object();
         if sidecar.archive_object != expected {
-            eprintln!(
-                "note: version.json archive_object={} differs from expected {}; using expected path",
-                sidecar.archive_object, expected
+            tracing::warn!(
+                "version.json archive_object={} differs from expected {}; using expected path",
+                sidecar.archive_object,
+                expected
             );
         }
         Ok(self.prefix.child(ARCHIVE_OBJECT))

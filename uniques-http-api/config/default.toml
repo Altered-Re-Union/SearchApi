@@ -20,6 +20,9 @@ enabled = false
 # source = "http"
 # [index.http]
 # url = "https://storage.googleapis.com/taum-reunion-public/index/full_index.tar.zst"
+# Optional local disk cache directory (env: INDEX__HTTP__CACHE_DIR) so restarts reuse
+# the cached archive when remote version.json matches (or fall back on transient errors):
+# cache_dir = "./build/http_cache"
 
 [cards]
 # Maximum body size for POST /api/v2/cards, /api/v2/search, and /api/v2/search/facets

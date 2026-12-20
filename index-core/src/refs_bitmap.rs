@@ -123,12 +123,11 @@ pub fn build_bitmaps_from_mixed_ref_strs(
 }
 
 pub fn validate_bitmap_span(bitmap: &RoaringBitmap, total_bit_span: u32) -> Result<()> {
-    if let Some(max_bit) = bitmap.iter().max() {
-        if max_bit >= total_bit_span {
+    if let Some(max_bit) = bitmap.iter().max()
+        && max_bit >= total_bit_span {
             anyhow::bail!(
                 "bitmap contains card_index {max_bit} outside manifest total_bit_span {total_bit_span}"
             );
         }
-    }
     Ok(())
 }

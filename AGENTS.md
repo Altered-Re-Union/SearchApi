@@ -2,7 +2,7 @@
 
 ## Workspace & Rust conventions
 
-Root [`Cargo.toml`](Cargo.toml) workspace (`target/` at repo root): `index-core` (shared ingestion, compact binary records, Roaring bitmaps, catalogs), `cli-indexer` (offline build/merge/query CLI), `uniques-http-api` (in-memory Axum REST server).
+Root [`Cargo.toml`](Cargo.toml) workspace (Rust 1.100, edition 2024, `target/` at repo root): `index-core` (shared ingestion, compact binary records, Roaring bitmaps, catalogs), `cli-indexer` (offline build/merge/query CLI), `uniques-http-api` (in-memory Axum REST server and embeddable library crate).
 
 Rust modules use the 2018+ layout (`foo.rs` + `foo/`); never create `mod.rs` files.
 

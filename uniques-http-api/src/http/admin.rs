@@ -7,8 +7,12 @@ use axum::{
 
 use crate::http::ServerState;
 
+pub fn reload_router() -> Router<ServerState> {
+    Router::new().route("/internal/reload", post(handlers::internal_reload))
+}
+
 pub fn router() -> Router<ServerState> {
     Router::new()
         .route("/healthz", get(handlers::healthz))
-        .route("/internal/reload", post(handlers::internal_reload))
+        .merge(reload_router())
 }

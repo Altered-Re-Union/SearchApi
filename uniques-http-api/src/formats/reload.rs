@@ -20,7 +20,7 @@ pub fn spawn_formats_hot_reload(
         loop {
             interval.tick().await;
             if let Err(e) = formats_reload_tick(&state, &settings).await {
-                eprintln!("formats hot-reload tick failed: {e:#}");
+                tracing::error!("formats hot-reload tick failed: {e:#}");
             }
         }
     });
@@ -38,14 +38,16 @@ async fn formats_reload_tick(state: &Arc<AppState>, settings: &Settings) -> anyh
         return Ok(());
     };
 
-    let current = state.snapshot();
+    let Some(current) = state.snapshot() else {
+        return Ok(());
+    };
     if current.formats.manifest_versions == new_key.manifest_versions
         && current.formats.rules_digest == new_key.rules_digest
     {
         return Ok(());
     }
 
-    eprintln!("formats hot-reload starting: format manifest or rules snapshot changed");
+    tracing::info!("formats hot-reload starting: format manifest or rules snapshot changed");
     let settings = formats_settings.clone();
     let index = Arc::clone(&current.index);
     let nonunique = current.nonunique.clone();
@@ -63,9 +65,9 @@ async fn formats_reload_tick(state: &Arc<AppState>, settings: &Settings) -> anyh
         expected_nonunique.as_ref(),
         Arc::new(new_formats),
     ) {
-        eprintln!("formats hot-reloaded");
+        tracing::info!("formats hot-reloaded");
     } else {
-        eprintln!("formats hot-reload skipped: index reloaded concurrently");
+        tracing::info!("formats hot-reload skipped: index reloaded concurrently");
     }
     Ok(())
 }
@@ -189,9 +191,9 @@ mod tests {
         )));
 
         // Unchanged tick keeps the same FormatIndex Arc.
-        let before_ptr = Arc::as_ptr(&state.formats());
+        let before_ptr = Arc::as_ptr(&state.formats().expect("formats ready"));
         formats_reload_tick(&state, &settings).await.unwrap();
-        assert_eq!(Arc::as_ptr(&state.formats()), before_ptr);
+        assert_eq!(Arc::as_ptr(&state.formats().expect("formats ready")), before_ptr);
 
         // Publish updated deck-formats.json suspending LY_29 without touching manifest.json version.
         fs::write(
@@ -201,10 +203,13 @@ mod tests {
         .unwrap();
 
         formats_reload_tick(&state, &settings).await.unwrap();
-        assert_ne!(Arc::as_ptr(&state.formats()), before_ptr);
+        assert_ne!(Arc::as_ptr(&state.formats().expect("formats ready")), before_ptr);
 
         let mut bm = RoaringBitmap::from_iter([0, 1]);
-        state.formats().apply_to_nonunique("frontier_s05", &mut bm);
+        state
+            .formats()
+            .expect("formats ready")
+            .apply_to_nonunique("frontier_s05", &mut bm);
         assert_eq!(bm, RoaringBitmap::from_iter([0]), "LY_29 must be excluded after reload");
 
         let _ = fs::remove_dir_all(&dir);

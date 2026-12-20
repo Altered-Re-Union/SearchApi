@@ -203,7 +203,7 @@ pub fn remap_cards_bin_file(path: &Path, remap: &BTreeMap<u32, u32>) -> Result<(
         file.read_exact(slice)?;
 
         let mut modified = false;
-        for rec in slice.chunks_exact_mut(RECORD_SIZE) {
+        for rec in slice.as_chunks_mut::<RECORD_SIZE>().0 {
             let mut arr = [0u8; RECORD_SIZE];
             arr.copy_from_slice(rec);
             let mut fields = crate::compact::decode_record(&arr);

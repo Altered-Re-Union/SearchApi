@@ -26,6 +26,7 @@ pub mod archive;
 pub mod disk;
 pub mod http;
 pub mod nonunique;
+#[cfg(feature = "gcs")]
 pub mod object_store;
 pub(crate) mod sidecar;
 pub mod storage;
@@ -33,14 +34,16 @@ pub mod storage;
 pub use archive::TarZstIndexStorage;
 pub use disk::DiskIndexStorage;
 pub use http::{
-    load_app_state_from_http, load_bundle_from_http_for_reload, load_index_from_http,
-    HttpIndexClient,
+    load_app_state_from_http, load_bundle_from_http, load_bundle_from_http_for_reload,
+    load_index_from_http, HttpIndexClient,
 };
 pub use nonunique::{load_nonunique_index, NonUniqueEffectLine, NonUniqueQueryIndex};
+#[cfg(feature = "gcs")]
 pub use object_store::{
     load_app_state_from_object_store, load_bundle_from_object_store, load_index_from_object_store,
     ObjectStoreIndexClient,
 };
+pub use sidecar::IndexVersionSidecar;
 pub use storage::IndexStorage;
 
 use storage::{read_json, read_roar, read_roar_id_gd};
@@ -534,12 +537,11 @@ pub fn build_family_span_groups(catalog: &Catalog) -> Vec<FamilySpanGroup> {
     let mut out: Vec<FamilySpanGroup> = Vec::new();
     for family in &catalog.families {
         let end = family.start_bit.saturating_add(family.max_unique_id);
-        if let Some(last) = out.last_mut() {
-            if last.family_id == family.family_id && last.range_end == family.start_bit {
+        if let Some(last) = out.last_mut()
+            && last.family_id == family.family_id && last.range_end == family.start_bit {
                 last.range_end = end;
                 continue;
             }
-        }
         out.push(FamilySpanGroup {
             family_id: family.family_id.clone(),
             faction: family.faction.clone(),
@@ -760,7 +762,7 @@ pub fn build_cost_relation_bitmaps(
 /// excluding unindexed / gap slots inside family spans.
 pub fn build_present_cards(cards: &[u8]) -> RoaringBitmap {
     let mut present = RoaringBitmap::new();
-    for (idx, rec) in cards.chunks_exact(RECORD_SIZE).enumerate() {
+    for (idx, rec) in cards.as_chunks::<RECORD_SIZE>().0.iter().enumerate() {
         if rec.iter().any(|&b| b != 0) {
             present.insert(idx as u32);
         }
@@ -782,7 +784,7 @@ pub fn build_no_effect_bitmap(
     for bm in id_gd_per_line.values() {
         has_effect |= bm;
     }
-    for (idx, rec) in cards.chunks_exact(RECORD_SIZE).enumerate() {
+    for (idx, rec) in cards.as_chunks::<RECORD_SIZE>().0.iter().enumerate() {
         if rec.len() > 6 && rec[6..].iter().any(|&b| b != 0) {
             has_effect.insert(idx as u32);
         }
@@ -934,12 +936,11 @@ pub fn read_effective_version_from_local_path(path: &Path) -> Result<u64> {
         return Ok(unique_secs.max(nu_secs));
     }
     let info = read_archive_version_info(path)?;
-    if !info.has_embedded_nonunique {
-        if let Some(parent_dir) = path.parent().filter(|p| p.is_dir()) {
+    if !info.has_embedded_nonunique
+        && let Some(parent_dir) = path.parent().filter(|p| p.is_dir()) {
             let sibling_nu = read_optional_nonunique_version_from_dir(parent_dir)?;
             return Ok(info.built_at_secs.max(sibling_nu));
         }
-    }
     Ok(info.built_at_secs)
 }
 
@@ -947,10 +948,10 @@ pub fn read_effective_version_from_local_path(path: &Path) -> Result<u64> {
 pub fn load_uniques_index_from(storage: &impl IndexStorage) -> Result<UniquesIndex> {
     let index_dir = storage.source_path().to_path_buf();
 
-    eprintln!("loading index from {}", index_dir.display());
+    tracing::info!("loading index from {}", index_dir.display());
 
     let catalog: Catalog = read_json(storage, "catalog.json").with_context(|| "load catalog.json")?;
-    eprintln!(
+    tracing::info!(
         "  catalog: {} families, total_bit_span={}",
         catalog.families.len(),
         catalog.total_bit_span
@@ -972,35 +973,35 @@ pub fn load_uniques_index_from(storage: &impl IndexStorage) -> Result<UniquesInd
             cards.len()
         );
     }
-    eprintln!("  cards.bin: {} bytes", cards.len());
+    tracing::info!("  cards.bin: {} bytes", cards.len());
 
     let id_gd_whole = load_id_gd_whole(storage, &idgd_catalog)?;
-    eprintln!("  id_gd whole-card bitmaps: {}", id_gd_whole.len());
+    tracing::info!("  id_gd whole-card bitmaps: {}", id_gd_whole.len());
 
     let id_gd_per_line = load_id_gd_per_line(storage, &idgd_catalog)?;
-    eprintln!("  id_gd per-line bitmaps: {}", id_gd_per_line.len());
+    tracing::info!("  id_gd per-line bitmaps: {}", id_gd_per_line.len());
 
     let stats = load_stats(storage, &stats_summary)?;
-    eprintln!("  stats field groups: {}", stats.len());
+    tracing::info!("  stats field groups: {}", stats.len());
 
     let factions = load_factions(storage, &factions_summary)?;
-    eprintln!("  faction bitmaps: {}", factions.len());
+    tracing::info!("  faction bitmaps: {}", factions.len());
 
     let set_bitmaps = build_set_bitmaps(&catalog);
     let subtype_bitmaps = build_subtype_bitmaps(&catalog);
-    eprintln!("  subtype bitmaps: {} subtypes", subtype_bitmaps.len());
+    tracing::info!("  subtype bitmaps: {} subtypes", subtype_bitmaps.len());
 
     let banned = load_status_flag(storage, "status/banned.roar")?;
     let errated = load_status_flag(storage, "status/errated.roar")?;
     let suspended = load_status_flag(storage, "status/suspended.roar")?;
-    eprintln!(
+    tracing::info!(
         "  status flags: banned={} errated={} suspended={}",
         banned.len(),
         errated.len(),
         suspended.len()
     );
 
-    eprintln!(
+    tracing::info!(
         "  set bitmaps: {} sets{}",
         set_bitmaps.by_set.len(),
         if set_bitmaps.core_and_coreks.is_some() {
@@ -1011,19 +1012,19 @@ pub fn load_uniques_index_from(storage: &impl IndexStorage) -> Result<UniquesInd
     );
 
     let name_search_index = build_name_search_index(&catalog);
-    eprintln!(
+    tracing::info!(
         "  name search index: {} families",
         name_search_index.by_family().len()
     );
 
     let family_lookup_index = build_family_lookup_index(&catalog);
-    eprintln!(
+    tracing::info!(
         "  family lookup index: {} families",
         family_lookup_index.len()
     );
 
     let family_span_groups = build_family_span_groups(&catalog);
-    eprintln!(
+    tracing::info!(
         "  family span groups: {} ({} catalog rows)",
         family_span_groups.len(),
         catalog.families.len()
@@ -1035,7 +1036,7 @@ pub fn load_uniques_index_from(storage: &impl IndexStorage) -> Result<UniquesInd
     let present_cards = build_present_cards(&cards);
     let no_effect_bitmap =
         build_no_effect_bitmap(&present_cards, &cards, &id_gd_whole, &id_gd_per_line);
-    eprintln!(
+    tracing::info!(
         "  derived bitmaps: {} present_cards, {} subtypes, {} no_effect cards",
         present_cards.len(),
         subtype_bitmaps.len(),
@@ -1043,7 +1044,7 @@ pub fn load_uniques_index_from(storage: &impl IndexStorage) -> Result<UniquesInd
     );
 
     let collector_number_lookup_index = build_collector_number_lookup_index(&catalog);
-    eprintln!(
+    tracing::info!(
         "  collector number lookup index: {} families",
         collector_number_lookup_index.len()
     );
@@ -1054,7 +1055,7 @@ pub fn load_uniques_index_from(storage: &impl IndexStorage) -> Result<UniquesInd
 
     let effects_list = build_effects_list(&idgd_catalog);
     let effects_body = Arc::new(serialize_effects_list(&effects_list)?);
-    eprintln!(
+    tracing::info!(
         "  effects list: {} triggers, {} conditions, {} outputs ({} bytes JSON)",
         effects_list.triggers.len(),
         effects_list.conditions.len(),
@@ -1062,7 +1063,7 @@ pub fn load_uniques_index_from(storage: &impl IndexStorage) -> Result<UniquesInd
         effects_body.len()
     );
 
-    eprintln!("index load complete");
+    tracing::info!("index load complete");
 
     let keyword_bitmaps = crate::index::uniques_index::build_unique_keyword_bitmaps(
         &idgd_catalog,
@@ -1147,7 +1148,7 @@ pub fn resolve_artist_credits(
                 csv_dir.display()
             )
         })?;
-        eprintln!(
+        tracing::info!(
             "artist credits: {} credits from {}",
             file.credits.len(),
             csv_dir.display()
@@ -1156,11 +1157,14 @@ pub fn resolve_artist_credits(
     }
     match index_file {
         Some(file) => {
-            eprintln!("artist credits: {} credits from {ARTIST_CREDITS_FILE}", file.credits.len());
+            tracing::info!(
+                "artist credits: {} credits from {ARTIST_CREDITS_FILE}",
+                file.credits.len()
+            );
             Ok(ArtistCredits::from_file(file))
         }
         None => {
-            eprintln!(
+            tracing::warn!(
                 "artist credits: no {ARTIST_CREDITS_FILE} in the index and no \
                  artists.cardsdata_csv_dir: each printed credit is its own artist name"
             );
@@ -1223,9 +1227,9 @@ pub fn load_bundle_from_storage(storage: &impl IndexStorage) -> Result<LoadedInd
 pub fn load_bundle_from_local_path(index_path: &Path) -> Result<LoadedIndexBundle> {
     let storage = open_index_storage(index_path)?;
     let mut bundle = load_bundle_from_storage(&storage)?;
-    if index_path.is_file() {
-        if let Some(parent_dir) = index_path.parent().filter(|p| p.is_dir()) {
-            if let Ok(disk_storage) = DiskIndexStorage::new(parent_dir) {
+    if index_path.is_file()
+        && let Some(parent_dir) = index_path.parent().filter(|p| p.is_dir())
+            && let Ok(disk_storage) = DiskIndexStorage::new(parent_dir) {
                 if bundle.nonunique.is_none() {
                     bundle.nonunique = load_nonunique_index(&disk_storage)?;
                 }
@@ -1236,8 +1240,6 @@ pub fn load_bundle_from_local_path(index_path: &Path) -> Result<LoadedIndexBundl
                     bundle.artist_credits = load_artist_credits_file(&disk_storage)?;
                 }
             }
-        }
-    }
     Ok(bundle)
 }
 
@@ -1342,7 +1344,7 @@ fn load_stats(
 
     for field_summary in &summary.fields {
         let Some(field) = stat_field_from_dir_name(&field_summary.field) else {
-            eprintln!("  warning: unknown stat field {}", field_summary.field);
+            tracing::warn!("unknown stat field {}", field_summary.field);
             continue;
         };
 
@@ -1362,9 +1364,7 @@ fn load_stats(
             }
             let relative_path = format!("{}/{value:02}.roar", field_summary.bitmap_dir);
             if !storage.has_file(&relative_path) {
-                eprintln!(
-                    "  warning: missing stat bitmap {relative_path} (count={count})"
-                );
+                tracing::warn!("missing stat bitmap {relative_path} (count={count})");
                 continue;
             }
             let bmp = read_roar(storage, &relative_path)?;
@@ -1394,13 +1394,14 @@ fn load_factions(
             continue;
         }
         let Some(faction) = faction_from_reference(&entry.reference) else {
-            eprintln!("  warning: unknown faction {}", entry.reference);
+            tracing::warn!("unknown faction {}", entry.reference);
             continue;
         };
         if !storage.has_file(&entry.bitmap_file) {
-            eprintln!(
-                "  warning: missing faction bitmap {} (card_count={})",
-                entry.bitmap_file, entry.card_count
+            tracing::warn!(
+                "missing faction bitmap {} (card_count={})",
+                entry.bitmap_file,
+                entry.card_count
             );
             continue;
         }

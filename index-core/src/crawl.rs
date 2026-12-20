@@ -44,12 +44,11 @@ pub fn discover_card_files(
     let mut stopped_early = false;
 
     'walk: for entry in WalkDir::new(&set_root).into_iter().filter_map(|e| e.ok()) {
-        if let Some(max) = limit {
-            if files.len() >= max {
+        if let Some(max) = limit
+            && files.len() >= max {
                 stopped_early = true;
                 break 'walk;
             }
-        }
 
         let path = entry.path();
         if !path.is_file() {
@@ -79,15 +78,14 @@ pub fn discover_card_files(
             p.set_found(n, limit, last_name);
         }
 
-        if let Some(max) = limit {
-            if files.len() >= max {
+        if let Some(max) = limit
+            && files.len() >= max {
                 stopped_early = true;
                 break 'walk;
             }
-        }
     }
 
-    files.sort_by(|a, b| sort_key(&a.parsed).cmp(&sort_key(&b.parsed)));
+    files.sort_by_key(|a| sort_key(&a.parsed));
 
     Ok(DiscoverResult {
         files,

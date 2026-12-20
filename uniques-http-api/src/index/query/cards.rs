@@ -304,11 +304,10 @@ pub(crate) fn evaluate_cost_predicate(
                     CompareOp::Lt => candidate < *value,
                     CompareOp::Lte => candidate <= *value,
                 });
-                if keep {
-                    if let Some(bmp) = get_bucket(candidate) {
+                if keep
+                    && let Some(bmp) = get_bucket(candidate) {
                         out |= bmp;
                     }
-                }
             }
         }
     }
@@ -1340,16 +1339,16 @@ mod tests {
         let state = test_state();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("name".to_string(), vec!["   ".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
         assert!(req.name.is_none());
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
-        assert_eq!(bmp.len(), state.index().manifest().total_bit_span as u64);
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
+        assert_eq!(bmp.len(), state.index().unwrap().manifest().total_bit_span as u64);
     }
 
     #[test]
     fn families_from_bitmap_merges_core_coreks_span() {
         let state = test_state_with_sets();
-        let index = state.index();
+        let index = state.index().unwrap();
         let groups = index.family_span_groups();
         assert_eq!(groups.len(), 2);
         let ax01 = groups.iter().find(|g| g.family_id == "AX_01").unwrap();
@@ -1360,7 +1359,7 @@ mod tests {
         bmp.insert(1);
         bmp.insert(6);
 
-        let (families, ensure) = families_from_bitmap(state.index().as_ref(), &bmp, None, 50).unwrap();
+        let (families, ensure) = families_from_bitmap(state.index().unwrap().as_ref(), &bmp, None, 50).unwrap();
         assert_eq!(families.len(), 1);
         assert_eq!(families[0].family_id, "AX_01");
         assert_eq!(families[0].count, 2);
@@ -1370,7 +1369,7 @@ mod tests {
             Some("Kelon Elemental")
         );
 
-        let cards = cards_from_indices(state.index().as_ref(), &ensure, false).unwrap();
+        let cards = cards_from_indices(state.index().unwrap().as_ref(), &ensure, false).unwrap();
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].reference, families[0].reference);
     }
@@ -1383,10 +1382,10 @@ mod tests {
         for i in 0..15 {
             bmp.insert(i);
         }
-        let (families, ensure) = families_from_bitmap(state.index().as_ref(), &bmp, None, 50).unwrap();
+        let (families, ensure) = families_from_bitmap(state.index().unwrap().as_ref(), &bmp, None, 50).unwrap();
         assert_eq!(families.len(), 2);
 
-        let cards = cards_from_indices(state.index().as_ref(), &ensure, false).unwrap();
+        let cards = cards_from_indices(state.index().unwrap().as_ref(), &ensure, false).unwrap();
         assert_eq!(cards.len(), families.len());
         for (card, fam) in cards.iter().zip(&families) {
             assert_eq!(card.reference, fam.reference);
@@ -1399,8 +1398,8 @@ mod tests {
         let state = test_state();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert!(bmp.contains(2));
         assert!(bmp.contains(5));
         assert_eq!(bmp.len(), 2);
@@ -1415,8 +1414,8 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
         params.insert("effect[0][o]".to_string(), vec!["42".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert!(bmp.is_empty());
     }
 
@@ -1427,8 +1426,8 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
         params.insert("support[o]".to_string(), vec!["42".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert!(!bmp.contains(2));
         assert!(bmp.contains(5));
         assert_eq!(bmp.len(), 1);
@@ -1441,9 +1440,9 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
         params.insert("limit".to_string(), vec!["1".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
-        let (page, _) = page_cards_v2(state.index().as_ref(), &bmp, None, None, 1, false).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
+        let (page, _) = page_cards_v2(state.index().unwrap().as_ref(), &bmp, None, None, 1, false).unwrap();
         let card = &page[0];
         assert_eq!(card.name.get("en_US").map(String::as_str), Some("Test Card"));
         assert_eq!(card.artist, "Test Artist");
@@ -1460,20 +1459,20 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
         params.insert("limit".to_string(), vec!["1".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
 
-        let (page1, cur1) = page_cards_v2(state.index().as_ref(), &bmp, None, None, 1, false).unwrap();
+        let (page1, cur1) = page_cards_v2(state.index().unwrap().as_ref(), &bmp, None, None, 1, false).unwrap();
         assert_eq!(page1.len(), 1);
         assert_eq!(page1[0].reference, "ALT_TEST_B_AX_01_U_3"); // card_index 2 => unique_id 3
         assert_eq!(cur1, Some(2));
 
-        let (page2, cur2) = page_cards_v2(state.index().as_ref(), &bmp, cur1, None, 1, false).unwrap();
+        let (page2, cur2) = page_cards_v2(state.index().unwrap().as_ref(), &bmp, cur1, None, 1, false).unwrap();
         assert_eq!(page2.len(), 1);
         assert_eq!(page2[0].reference, "ALT_TEST_B_AX_01_U_6"); // card_index 5 => unique_id 6
         assert_eq!(cur2, Some(5));
 
-        let (page3, cur3) = page_cards_v2(state.index().as_ref(), &bmp, cur2, None, 1, false).unwrap();
+        let (page3, cur3) = page_cards_v2(state.index().unwrap().as_ref(), &bmp, cur2, None, 1, false).unwrap();
         assert!(page3.is_empty());
         assert_eq!(cur3, None);
     }
@@ -1484,22 +1483,22 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
         params.insert("limit".to_string(), vec!["1".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
 
         // Same two-card result set as `paging_uses_raw_card_index_cursor`, but accessed directly
         // by page (rank/select) instead of by walking cursors sequentially.
-        let (page1, cur1) = page_cards_v2(state.index().as_ref(), &bmp, None, Some(1), 1, false).unwrap();
+        let (page1, cur1) = page_cards_v2(state.index().unwrap().as_ref(), &bmp, None, Some(1), 1, false).unwrap();
         assert_eq!(page1.len(), 1);
         assert_eq!(page1[0].reference, "ALT_TEST_B_AX_01_U_3");
         assert_eq!(cur1, None, "page-based pagination doesn't need a cursor");
 
-        let (page2, _) = page_cards_v2(state.index().as_ref(), &bmp, None, Some(2), 1, false).unwrap();
+        let (page2, _) = page_cards_v2(state.index().unwrap().as_ref(), &bmp, None, Some(2), 1, false).unwrap();
         assert_eq!(page2.len(), 1);
         assert_eq!(page2[0].reference, "ALT_TEST_B_AX_01_U_6");
 
         // Page 3 doesn't exist for a 2-element bitmap at limit=1 — empty, not an error.
-        let (page3, _) = page_cards_v2(state.index().as_ref(), &bmp, None, Some(3), 1, false).unwrap();
+        let (page3, _) = page_cards_v2(state.index().unwrap().as_ref(), &bmp, None, Some(3), 1, false).unwrap();
         assert!(page3.is_empty());
     }
 
@@ -1511,25 +1510,25 @@ mod tests {
             bmp.insert(i);
         }
 
-        let (all, _) = families_from_bitmap(state.index().as_ref(), &bmp, None, 50).unwrap();
+        let (all, _) = families_from_bitmap(state.index().unwrap().as_ref(), &bmp, None, 50).unwrap();
         assert_eq!(all.len(), 2, "sanity: two families match in this fixture");
 
-        let (page1, _) = families_from_bitmap(state.index().as_ref(), &bmp, Some(1), 1).unwrap();
+        let (page1, _) = families_from_bitmap(state.index().unwrap().as_ref(), &bmp, Some(1), 1).unwrap();
         assert_eq!(page1.len(), 1);
         assert_eq!(page1[0].family_id, all[0].family_id);
 
-        let (page2, _) = families_from_bitmap(state.index().as_ref(), &bmp, Some(2), 1).unwrap();
+        let (page2, _) = families_from_bitmap(state.index().unwrap().as_ref(), &bmp, Some(2), 1).unwrap();
         assert_eq!(page2.len(), 1);
         assert_eq!(page2[0].family_id, all[1].family_id);
 
-        let (page3, _) = families_from_bitmap(state.index().as_ref(), &bmp, Some(3), 1).unwrap();
+        let (page3, _) = families_from_bitmap(state.index().unwrap().as_ref(), &bmp, Some(3), 1).unwrap();
         assert!(page3.is_empty());
     }
 
     #[test]
     fn set_filter_uses_combined_core_coreks_bitmap() {
         let state = test_state_with_sets();
-        let index = state.index();
+        let index = state.index().unwrap();
         let bitmaps = index.set_bitmaps();
 
         let manual = bitmaps.by_set[SET_CORE].clone() | bitmaps.by_set[SET_COREKS].clone();
@@ -1538,15 +1537,15 @@ mod tests {
 
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("set[]".to_string(), vec!["CORE".to_string(), "COREKS".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert_eq!(bmp, *combined);
         assert_eq!(bmp.len(), 10);
 
         let mut single: QueryMultiMap = HashMap::new();
         single.insert("set[]".to_string(), vec!["CORE".to_string()]);
-        let req_single = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &single).unwrap();
-        let bmp_single = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req_single).unwrap();
+        let req_single = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &single).unwrap();
+        let bmp_single = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req_single).unwrap();
         assert_eq!(bmp_single.len(), 5);
         assert!(bmp_single.contains(0));
         assert!(!bmp_single.contains(5));
@@ -1556,8 +1555,8 @@ mod tests {
             "set[]".to_string(),
             vec!["CORE".to_string(), "COREKS".to_string(), "ALIZE".to_string()],
         );
-        let req_three = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &three).unwrap();
-        let bmp_three = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req_three).unwrap();
+        let req_three = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &three).unwrap();
+        let bmp_three = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req_three).unwrap();
         assert_eq!(bmp_three.len(), 15);
     }
 
@@ -1567,8 +1566,8 @@ mod tests {
         let state = test_state_with_sets();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("set[]".to_string(), vec!["ALIZE".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert_eq!(bmp.len(), 5);
         for i in 10..15 {
             assert!(bmp.contains(i));
@@ -1581,8 +1580,8 @@ mod tests {
         let state = test_state();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("name".to_string(), vec!["test card".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert_eq!(bmp.len(), 10);
     }
 
@@ -1592,8 +1591,8 @@ mod tests {
         let state = test_state();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("name".to_string(), vec!["kelon".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert_eq!(bmp.len(), 10);
     }
 
@@ -1603,8 +1602,8 @@ mod tests {
         let state = test_state();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("name".to_string(), vec!["elementaire".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert_eq!(
             bmp.len(),
             10,
@@ -1618,8 +1617,8 @@ mod tests {
         let state = test_state();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("name".to_string(), vec!["zzzzz".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert!(bmp.is_empty());
     }
 
@@ -1629,8 +1628,8 @@ mod tests {
         let state = test_state_with_sets();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("name".to_string(), vec!["Kelon".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert_eq!(bmp.len(), 10);
         for i in 0..10 {
             assert!(bmp.contains(i));
@@ -1645,8 +1644,8 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("name".to_string(), vec!["Kelon".to_string()]);
         params.insert("set[]".to_string(), vec!["CORE".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert_eq!(bmp.len(), 5);
         for i in 0..5 {
             assert!(bmp.contains(i));
@@ -1659,10 +1658,10 @@ mod tests {
     fn no_filters_returns_all_cards() {
         let state = test_state();
         let params: QueryMultiMap = HashMap::new();
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
-        assert_eq!(bmp.len(), state.index().manifest().total_bit_span as u64);
-        for i in 0..state.index().manifest().total_bit_span {
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
+        assert_eq!(bmp.len(), state.index().unwrap().manifest().total_bit_span as u64);
+        for i in 0..state.index().unwrap().manifest().total_bit_span {
             assert!(bmp.contains(i));
         }
     }
@@ -1674,8 +1673,8 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("effect[0][t]".to_string(), vec!["25".to_string()]);
         params.insert("effect[0][c]".to_string(), vec!["192".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert!(bmp.contains(7));
         assert!(bmp.contains(8));
         assert_eq!(bmp.len(), 2);
@@ -1684,8 +1683,8 @@ mod tests {
         params2.insert("effect[0][t]".to_string(), vec!["25".to_string()]);
         params2.insert("effect[0][c]".to_string(), vec!["192".to_string()]);
         params2.insert("effect[0][matchCount]".to_string(), vec!["2".to_string()]);
-        let req2 = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params2).unwrap();
-        let bmp2 = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req2).unwrap();
+        let req2 = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params2).unwrap();
+        let bmp2 = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req2).unwrap();
         assert!(bmp2.contains(7));
         assert!(!bmp2.contains(8));
         assert_eq!(bmp2.len(), 1);
@@ -1698,8 +1697,8 @@ mod tests {
         params.insert("effect[0][t]".to_string(), vec!["25".to_string()]);
         params.insert("effect[0][c]".to_string(), vec!["192".to_string()]);
         params.insert("effect[0][matchCount]".to_string(), vec!["3".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert!(bmp.is_empty());
     }
 
@@ -1711,8 +1710,8 @@ mod tests {
         and_params.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
         and_params.insert("effect[1][o]".to_string(), vec!["90".to_string()]);
         and_params.insert("effectMode".to_string(), vec!["and".to_string()]);
-        let and_req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &and_params).unwrap();
-        let and_bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &and_req).unwrap();
+        let and_req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &and_params).unwrap();
+        let and_bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &and_req).unwrap();
         assert!(and_bmp.contains(2));
         assert!(!and_bmp.contains(5));
         assert_eq!(and_bmp.len(), 1);
@@ -1721,8 +1720,8 @@ mod tests {
         or_params.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
         or_params.insert("effect[1][o]".to_string(), vec!["90".to_string()]);
         or_params.insert("effectMode".to_string(), vec!["or".to_string()]);
-        let or_req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &or_params).unwrap();
-        let or_bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &or_req).unwrap();
+        let or_req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &or_params).unwrap();
+        let or_bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &or_req).unwrap();
         assert!(or_bmp.contains(2));
         assert!(or_bmp.contains(5));
         assert_eq!(or_bmp.len(), 2);
@@ -1731,9 +1730,9 @@ mod tests {
         let mut default_params: QueryMultiMap = HashMap::new();
         default_params.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
         default_params.insert("effect[1][o]".to_string(), vec!["90".to_string()]);
-        let default_req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &default_params).unwrap();
+        let default_req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &default_params).unwrap();
         assert_eq!(default_req.filters.effect_mode, EffectCombineMode::And);
-        let default_bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &default_req).unwrap();
+        let default_bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &default_req).unwrap();
         assert_eq!(default_bmp.len(), 1);
         assert!(default_bmp.contains(2));
     }
@@ -1749,8 +1748,8 @@ mod tests {
         params.insert("faction[]".to_string(), vec!["AX".to_string()]);
         // recallCost==3 is {5}
         params.insert("recallCost".to_string(), vec!["3".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert_eq!(bmp.len(), 1);
         assert!(bmp.contains(5));
     }
@@ -1761,8 +1760,8 @@ mod tests {
         let state = test_state();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("forestPower[gte]".to_string(), vec!["2".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert_eq!(bmp.len(), 1);
         assert!(bmp.contains(5));
     }
@@ -1772,8 +1771,8 @@ mod tests {
         let state = test_state();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("mountainPower".to_string(), vec!["2".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert_eq!(bmp.len(), 2);
         assert!(bmp.contains(2));
         assert!(bmp.contains(5));
@@ -1784,8 +1783,8 @@ mod tests {
         let state = test_state();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("oceanPower[]".to_string(), vec!["0".to_string(), "1".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert_eq!(bmp.len(), 2);
         assert!(bmp.contains(2));
         assert!(bmp.contains(5));
@@ -1797,12 +1796,12 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
         params.insert("limit".to_string(), vec!["1".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
-        let (page, _) = page_cards_v2(state.index().as_ref(), &bmp, None, None, 1, true).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
+        let (page, _) = page_cards_v2(state.index().unwrap().as_ref(), &bmp, None, None, 1, true).unwrap();
         assert_eq!(page[0].debug_bga_trigram.as_deref(), Some("24/191/90;24/0/42"));
 
-        let (page, _) = page_cards_v2(state.index().as_ref(), &bmp, None, None, 1, false).unwrap();
+        let (page, _) = page_cards_v2(state.index().unwrap().as_ref(), &bmp, None, None, 1, false).unwrap();
         assert!(page[0].debug_bga_trigram.is_none());
     }
 
@@ -1813,9 +1812,9 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
         params.insert("limit".to_string(), vec!["1".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
-        let (page, _) = page_cards_v2(state.index().as_ref(), &bmp, None, None, 1, true).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
+        let (page, _) = page_cards_v2(state.index().unwrap().as_ref(), &bmp, None, None, 1, true).unwrap();
         let json = serde_json::to_value(&page[0]).unwrap();
         assert_eq!(json["debug_bga_trigram"], "24/191/90;24/0/42");
     }
@@ -1845,17 +1844,17 @@ mod tests {
         params.insert("format".to_string(), vec!["std".to_string()]);
         params.insert("faction[]".to_string(), vec!["AX".to_string()]);
         let req = parse_request(
-            state.index().as_ref(),
+            state.index().unwrap().as_ref(),
             &formats,
             true,
-            &state.snapshot().collections,
+            &state.snapshot().unwrap().collections,
             &params,
         )
         .unwrap();
         let bmp = build_bitmap(
-            state.index().as_ref(),
+            state.index().unwrap().as_ref(),
             &formats,
-            &state.snapshot().collections,
+            &state.snapshot().unwrap().collections,
             &req,
         )
         .unwrap();
@@ -1885,17 +1884,17 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("format".to_string(), vec!["ban".to_string()]);
         let req = parse_request(
-            state.index().as_ref(),
+            state.index().unwrap().as_ref(),
             &formats,
             true,
-            &state.snapshot().collections,
+            &state.snapshot().unwrap().collections,
             &params,
         )
         .unwrap();
         let bmp = build_bitmap(
-            state.index().as_ref(),
+            state.index().unwrap().as_ref(),
             &formats,
-            &state.snapshot().collections,
+            &state.snapshot().unwrap().collections,
             &req,
         )
         .unwrap();
@@ -1911,8 +1910,8 @@ mod tests {
             "ref".to_string(),
             vec!["ALT_TEST_B_AX_01_U_3,ALT_TEST_B_AX_01_U_6".to_string()],
         );
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert!(bmp.contains(2));
         assert!(bmp.contains(5));
         assert_eq!(bmp.len(), 2);
@@ -1926,8 +1925,8 @@ mod tests {
             "ref".to_string(),
             vec!["ALT_TEST_B_AX_01_U_3,ALT_BOGUS_B_ZZ_99_U_1,not-a-reference".to_string()],
         );
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert!(bmp.contains(2));
         assert_eq!(bmp.len(), 1);
     }
@@ -1959,17 +1958,17 @@ mod tests {
             vec!["ALT_TEST_B_AX_01_U_3,ALT_TEST_B_AX_01_U_6".to_string()], // card_index 2, 5
         );
         let req = parse_request(
-            state.index().as_ref(),
+            state.index().unwrap().as_ref(),
             &formats,
             true,
-            &state.snapshot().collections,
+            &state.snapshot().unwrap().collections,
             &params,
         )
         .unwrap();
         let bmp = build_bitmap(
-            state.index().as_ref(),
+            state.index().unwrap().as_ref(),
             &formats,
-            &state.snapshot().collections,
+            &state.snapshot().unwrap().collections,
             &req,
         )
         .unwrap();
@@ -1983,10 +1982,10 @@ mod tests {
     fn ref_filter_absent_does_not_restrict_results() {
         let state = test_state();
         let params: QueryMultiMap = HashMap::new();
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
         assert!(req.refs.is_empty());
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
-        assert_eq!(bmp.len(), state.index().manifest().total_bit_span as u64);
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
+        assert_eq!(bmp.len(), state.index().unwrap().manifest().total_bit_span as u64);
     }
 
     #[test]
@@ -2001,11 +2000,11 @@ mod tests {
             field: SortField::ForestPower,
             dir: SortDir::Desc,
         };
-        let (p1, c1) = page_cards_v2_sorted(state.index().as_ref(), &bmp, None, None, 1, Some(&desc), false).unwrap();
+        let (p1, c1) = page_cards_v2_sorted(state.index().unwrap().as_ref(), &bmp, None, None, 1, Some(&desc), false).unwrap();
         assert_eq!(p1.iter().map(|c| c.reference.as_str()).collect::<Vec<_>>(), vec!["ALT_TEST_B_AX_01_U_6"]);
         assert_eq!(c1, Some(1));
 
-        let (p2, c2) = page_cards_v2_sorted(state.index().as_ref(), &bmp, c1, None, 1, Some(&desc), false).unwrap();
+        let (p2, c2) = page_cards_v2_sorted(state.index().unwrap().as_ref(), &bmp, c1, None, 1, Some(&desc), false).unwrap();
         assert_eq!(p2.iter().map(|c| c.reference.as_str()).collect::<Vec<_>>(), vec!["ALT_TEST_B_AX_01_U_3"]);
         assert_eq!(c2, None);
 
@@ -2013,7 +2012,7 @@ mod tests {
             field: SortField::ForestPower,
             dir: SortDir::Asc,
         };
-        let (pa, ca) = page_cards_v2_sorted(state.index().as_ref(), &bmp, None, None, 2, Some(&asc), false).unwrap();
+        let (pa, ca) = page_cards_v2_sorted(state.index().unwrap().as_ref(), &bmp, None, None, 2, Some(&asc), false).unwrap();
         assert_eq!(
             pa.iter().map(|c| c.reference.as_str()).collect::<Vec<_>>(),
             vec!["ALT_TEST_B_AX_01_U_3", "ALT_TEST_B_AX_01_U_6"]
@@ -2034,12 +2033,12 @@ mod tests {
             field: SortField::SetDate,
             dir: SortDir::Desc,
         };
-        let (p1, cur1) = page_cards_v2_sorted(state.index().as_ref(), &bmp, None, None, 2, Some(&set_desc), false).unwrap();
+        let (p1, cur1) = page_cards_v2_sorted(state.index().unwrap().as_ref(), &bmp, None, None, 2, Some(&set_desc), false).unwrap();
         assert_eq!(p1[0].set.reference, "ALIZE");
         assert_eq!(p1[1].set.reference, "ALIZE");
         assert_eq!(cur1, Some(2));
 
-        let (p2, cur2) = page_cards_v2_sorted(state.index().as_ref(), &bmp, cur1, None, 2, Some(&set_desc), false).unwrap();
+        let (p2, cur2) = page_cards_v2_sorted(state.index().unwrap().as_ref(), &bmp, cur1, None, 2, Some(&set_desc), false).unwrap();
         assert_eq!(
             p2.iter().map(|c| c.set.reference.as_str()).collect::<Vec<_>>(),
             vec!["COREKS", "CORE"]
@@ -2050,7 +2049,7 @@ mod tests {
             field: SortField::Name("en_US".to_string()),
             dir: SortDir::Desc,
         };
-        let (pn, _) = page_cards_v2_sorted(state.index().as_ref(), &bmp, None, None, 4, Some(&name_desc), false).unwrap();
+        let (pn, _) = page_cards_v2_sorted(state.index().unwrap().as_ref(), &bmp, None, None, 4, Some(&name_desc), false).unwrap();
         assert_eq!(pn[0].name.get("en_US").map(String::as_str), Some("Other Character"));
         assert_eq!(pn[2].name.get("en_US").map(String::as_str), Some("Kelon Elemental"));
 
@@ -2058,7 +2057,7 @@ mod tests {
             field: SortField::Reference,
             dir: SortDir::Desc,
         };
-        let (pr, _) = page_cards_v2_sorted(state.index().as_ref(), &bmp, None, None, 2, Some(&ref_desc), false).unwrap();
+        let (pr, _) = page_cards_v2_sorted(state.index().unwrap().as_ref(), &bmp, None, None, 2, Some(&ref_desc), false).unwrap();
         // Lexicographical reference order: ASCII '_' (95) > 'K' (75), so `ALT_CORE_...` sorts
         // after `ALT_COREKS_...` in asc and first in desc (matching non-unique reference sort).
         assert_eq!(pr[0].reference, "ALT_CORE_B_AX_01_U_1");
@@ -2073,17 +2072,17 @@ mod tests {
         let mut p_recall = HashMap::new();
         p_recall.insert("costRelation".to_string(), vec!["recallHigher".to_string()]);
         let req_recall = parse_request(
-            state.index().as_ref(),
-            state.formats().as_ref(),
+            state.index().unwrap().as_ref(),
+            state.formats().unwrap().as_ref(),
             false,
-            &state.snapshot().collections,
+            &state.snapshot().unwrap().collections,
             &p_recall,
         )
         .unwrap();
         let bmp_recall = build_bitmap(
-            state.index().as_ref(),
-            state.formats().as_ref(),
-            &state.snapshot().collections,
+            state.index().unwrap().as_ref(),
+            state.formats().unwrap().as_ref(),
+            &state.snapshot().unwrap().collections,
             &req_recall,
         )
         .unwrap();
@@ -2093,17 +2092,17 @@ mod tests {
         let mut p_sub = HashMap::new();
         p_sub.insert("subTypes[]".to_string(), vec!["engineer".to_string()]);
         let req_sub = parse_request(
-            state.index().as_ref(),
-            state.formats().as_ref(),
+            state.index().unwrap().as_ref(),
+            state.formats().unwrap().as_ref(),
             false,
-            &state.snapshot().collections,
+            &state.snapshot().unwrap().collections,
             &p_sub,
         )
         .unwrap();
         let bmp_sub = build_bitmap(
-            state.index().as_ref(),
-            state.formats().as_ref(),
-            &state.snapshot().collections,
+            state.index().unwrap().as_ref(),
+            state.formats().unwrap().as_ref(),
+            &state.snapshot().unwrap().collections,
             &req_sub,
         )
         .unwrap();
@@ -2112,17 +2111,17 @@ mod tests {
         let mut p_unknown_sub = HashMap::new();
         p_unknown_sub.insert("subTypes[]".to_string(), vec!["SONG".to_string()]);
         let req_unknown_sub = parse_request(
-            state.index().as_ref(),
-            state.formats().as_ref(),
+            state.index().unwrap().as_ref(),
+            state.formats().unwrap().as_ref(),
             false,
-            &state.snapshot().collections,
+            &state.snapshot().unwrap().collections,
             &p_unknown_sub,
         )
         .unwrap();
         let bmp_unknown_sub = build_bitmap(
-            state.index().as_ref(),
-            state.formats().as_ref(),
-            &state.snapshot().collections,
+            state.index().unwrap().as_ref(),
+            state.formats().unwrap().as_ref(),
+            &state.snapshot().unwrap().collections,
             &req_unknown_sub,
         )
         .unwrap();
@@ -2133,17 +2132,17 @@ mod tests {
         p_range.insert("forestPower[gte]".to_string(), vec!["2".to_string()]);
         p_range.insert("forestPower[lte]".to_string(), vec!["4".to_string()]);
         let req_range = parse_request(
-            state.index().as_ref(),
-            state.formats().as_ref(),
+            state.index().unwrap().as_ref(),
+            state.formats().unwrap().as_ref(),
             false,
-            &state.snapshot().collections,
+            &state.snapshot().unwrap().collections,
             &p_range,
         )
         .unwrap();
         let bmp_range = build_bitmap(
-            state.index().as_ref(),
-            state.formats().as_ref(),
-            &state.snapshot().collections,
+            state.index().unwrap().as_ref(),
+            state.formats().unwrap().as_ref(),
+            &state.snapshot().unwrap().collections,
             &req_range,
         )
         .unwrap();
@@ -2153,17 +2152,17 @@ mod tests {
         let mut p_no_fx = HashMap::new();
         p_no_fx.insert("hasNoEffect".to_string(), vec!["true".to_string()]);
         let req_no_fx = parse_request(
-            state.index().as_ref(),
-            state.formats().as_ref(),
+            state.index().unwrap().as_ref(),
+            state.formats().unwrap().as_ref(),
             false,
-            &state.snapshot().collections,
+            &state.snapshot().unwrap().collections,
             &p_no_fx,
         )
         .unwrap();
         let bmp_no_fx = build_bitmap(
-            state.index().as_ref(),
-            state.formats().as_ref(),
-            &state.snapshot().collections,
+            state.index().unwrap().as_ref(),
+            state.formats().unwrap().as_ref(),
+            &state.snapshot().unwrap().collections,
             &req_no_fx,
         )
         .unwrap();
@@ -2175,17 +2174,17 @@ mod tests {
         let mut p_has_fx = HashMap::new();
         p_has_fx.insert("hasNoEffect".to_string(), vec!["false".to_string()]);
         let req_has_fx = parse_request(
-            state.index().as_ref(),
-            state.formats().as_ref(),
+            state.index().unwrap().as_ref(),
+            state.formats().unwrap().as_ref(),
             false,
-            &state.snapshot().collections,
+            &state.snapshot().unwrap().collections,
             &p_has_fx,
         )
         .unwrap();
         let bmp_has_fx = build_bitmap(
-            state.index().as_ref(),
-            state.formats().as_ref(),
-            &state.snapshot().collections,
+            state.index().unwrap().as_ref(),
+            state.formats().unwrap().as_ref(),
+            &state.snapshot().unwrap().collections,
             &req_has_fx,
         )
         .unwrap();
@@ -2198,7 +2197,7 @@ mod tests {
     #[test]
     fn out_of_faction_compares_the_card_faction_with_its_reference() {
         let state = test_state();
-        let ax = state.index().catalog().families[0].clone();
+        let ax = state.index().unwrap().catalog().families[0].clone();
         let mut br = ax.clone();
         br.faction = "BR".to_string();
         br.start_bit = ax.start_bit + ax.max_unique_id;
@@ -2223,17 +2222,17 @@ mod tests {
                 );
             }
             let req = parse_request(
-                state.index().as_ref(),
-                state.formats().as_ref(),
+                state.index().unwrap().as_ref(),
+                state.formats().unwrap().as_ref(),
                 false,
-                &state.snapshot().collections,
+                &state.snapshot().unwrap().collections,
                 &params,
             )
             .unwrap();
             build_bitmap(
-                state.index().as_ref(),
-                state.formats().as_ref(),
-                &state.snapshot().collections,
+                state.index().unwrap().as_ref(),
+                state.formats().unwrap().as_ref(),
+                &state.snapshot().unwrap().collections,
                 &req,
             )
             .unwrap()
@@ -2268,8 +2267,8 @@ mod tests {
             // "not-a-collector-number" doesn't parse.
             vec!["BTG-011-U-3,BTG-011-U-99,not-a-collector-number".to_string()],
         );
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert_eq!(bmp.len(), 1);
         assert!(bmp.contains(2));
     }
@@ -2279,9 +2278,9 @@ mod tests {
         let state = test_state();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("ref".to_string(), vec!["ALT_TEST_B_AX_01_U_3".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
-        let (page, _) = page_cards_v2(state.index().as_ref(), &bmp, None, None, 1, false).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
+        let (page, _) = page_cards_v2(state.index().unwrap().as_ref(), &bmp, None, None, 1, false).unwrap();
         assert_eq!(page[0].collector_number.as_deref(), Some("BTG-011-U-3"));
     }
 
@@ -2290,8 +2289,8 @@ mod tests {
         let state = test_state();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("q".to_string(), vec!["test card".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert_eq!(bmp.len(), 10, "matches the whole family by name substring");
     }
 
@@ -2300,8 +2299,8 @@ mod tests {
         let state = test_state();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("q".to_string(), vec!["ALT_TEST_B_AX_01_U_3".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert_eq!(bmp.len(), 1);
         assert!(bmp.contains(2));
     }
@@ -2311,8 +2310,8 @@ mod tests {
         let state = test_state();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("q".to_string(), vec!["BTG-011-U-6".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert_eq!(bmp.len(), 1);
         assert!(bmp.contains(5));
     }
@@ -2324,8 +2323,8 @@ mod tests {
         for (q, expected) in [("BTG-AX-011-U-6", 1), ("btg-ax-011-u-6", 1), ("BTG-BR-011-U-6", 0)] {
             let mut params: QueryMultiMap = HashMap::new();
             params.insert("q".to_string(), vec![q.to_string()]);
-            let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-            let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+            let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+            let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
             assert_eq!(bmp.len(), expected, "{q}");
             if expected == 1 {
                 assert!(bmp.contains(5), "{q}");
@@ -2338,8 +2337,8 @@ mod tests {
         let state = test_state();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("collectorNumber[]".to_string(), vec!["BTG-AX-011-U-3".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert_eq!(bmp.iter().collect::<Vec<_>>(), vec![2]);
     }
 
@@ -2351,8 +2350,8 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("q".to_string(), vec!["test card".to_string()]);
         params.insert("recallCost".to_string(), vec!["3".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
         assert_eq!(bmp.len(), 1);
         assert!(bmp.contains(5));
     }
@@ -2361,10 +2360,10 @@ mod tests {
     fn q_absent_does_not_restrict_results() {
         let state = test_state();
         let params: QueryMultiMap = HashMap::new();
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
         assert!(req.q.is_none());
-        let bmp = build_bitmap(state.index().as_ref(), state.formats().as_ref(), &state.snapshot().collections, &req).unwrap();
-        assert_eq!(bmp.len(), state.index().manifest().total_bit_span as u64);
+        let bmp = build_bitmap(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), &state.snapshot().unwrap().collections, &req).unwrap();
+        assert_eq!(bmp.len(), state.index().unwrap().manifest().total_bit_span as u64);
     }
 
     fn idgd_text_entry(
@@ -2404,7 +2403,7 @@ mod tests {
     #[test]
     fn abilities_serialized_per_line_with_tco_elements() {
         let state = test_state();
-        let index = state.index();
+        let index = state.index().unwrap();
         drop(state);
         let mut index = std::sync::Arc::try_unwrap(index)
             .ok()
@@ -2456,7 +2455,7 @@ mod tests {
     #[test]
     fn abilities_absent_when_card_has_no_effect_ids() {
         let state = test_state();
-        let index = state.index();
+        let index = state.index().unwrap();
         // Fixture card 7 has an all-zero compact record.
         let card = card_v2_from_index(index.as_ref(), 7, false).unwrap();
         assert!(card.abilities.is_empty());

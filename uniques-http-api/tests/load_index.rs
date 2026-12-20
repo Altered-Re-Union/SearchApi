@@ -7,7 +7,7 @@ const FIXTURE_INDEX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures
 #[test]
 fn loads_minimal_fixture_index() {
     let state = load_index(Path::new(FIXTURE_INDEX)).expect("load index");
-    let index = state.index();
+    let index = state.index().expect("index ready");
 
     assert_eq!(index.catalog().set, "TEST");
     assert_eq!(index.catalog().total_bit_span, 1);

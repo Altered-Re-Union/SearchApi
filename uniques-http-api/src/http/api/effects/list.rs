@@ -147,11 +147,10 @@ fn merge_nonunique_entries(
             // NO_TRIGGER / NO_CONDITION). When querying `?kind=nonunique`, fall back to the
             // unique catalog's sentinel translations so all three `kind=` scopes expose identical
             // `raw === "[]"` contract for UI consumers.
-            if translations.is_empty() {
-                if let Some(u_entry) = unique_by_id.get(&canon_id) {
+            if translations.is_empty()
+                && let Some(u_entry) = unique_by_id.get(&canon_id) {
                     translations = clean_translations(&u_entry.translations, kind);
                 }
-            }
             let duplicated_id_gd = unique_by_id
                 .get(&canon_id)
                 .map(|e| e.duplicated_id_gd.clone())

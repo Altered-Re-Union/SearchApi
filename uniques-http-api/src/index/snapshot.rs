@@ -6,11 +6,15 @@ use index_core::family_catalog::FamilyCatalogEntry;
 
 use crate::collections::CollectionStore;
 use crate::config::{ArtistsSettings, CollectionsSettings, FormatsSettings};
-use crate::formats::{load_format_index, FormatIndex};
-use crate::http::api::cards::CardV2;
+use crate::formats::{load_format_index, FormatIndex, FormatLoadStatus};
+use crate::http::api::cards::models::{
+    CardV2, CardsSort, CostPredicate, CostRelation, EffectCombineMode,
+};
+use crate::http::api::search::{select_page, PickedCard};
 use crate::index::{
-    card_v2_from_index, enrich_unique_card_v2, nonunique_card_v2, subtype_names_from_index,
-    CardResolveError, NonUniqueQueryIndex, QueryError, UnifiedEffectIndex, UniquesIndex,
+    card_v2_from_index, enrich_unique_card_v2, nonunique_card_v2, search_bitmaps,
+    subtype_names_from_index, CardResolveError, KeywordMode, KindFilter, NonUniqueQueryIndex,
+    QueryError, SearchRequest, UnifiedEffectIndex, UniquesIndex,
 };
 
 #[derive(Debug, Clone)]
@@ -25,10 +29,64 @@ pub(crate) struct FamilyPage {
 }
 
 #[derive(Debug)]
-pub(crate) enum CardLookupError {
+pub enum CardLookupError {
     Resolve(CardResolveError),
     NotFound(String),
     Query(QueryError),
+}
+
+impl std::fmt::Display for CardLookupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Resolve(CardResolveError::BadRequest { message })
+            | Self::Resolve(CardResolveError::NotFound { message })
+            | Self::NotFound(message) => f.write_str(message),
+            Self::Query(err) => std::fmt::Display::fmt(err, f),
+        }
+    }
+}
+
+impl std::error::Error for CardLookupError {}
+
+/// Programmatic filter for in-process card search on [`QuerySnapshot`], mirroring
+/// `POST /api/v2/search` without HTTP serialization or the 200-card pagination cap.
+#[derive(Debug, Clone, Default)]
+pub struct CardSearchFilter {
+    /// Optional card reference allowlist (`ref[]`). Empty means unconstrained when passed to
+    /// [`QuerySnapshot::search_cards`]; use [`QuerySnapshot::filter_cards_by_refs`] when empty
+    /// input must return zero matches.
+    pub refs: Vec<String>,
+    pub kind: KindFilter,
+    pub factions: Vec<String>,
+    pub sets: Vec<String>,
+    pub rarities: Vec<String>,
+    pub card_types: Vec<String>,
+    pub sub_types: Vec<String>,
+    pub name: Option<String>,
+    pub q: Option<String>,
+    pub collector_numbers: Vec<String>,
+    pub main_cost: Option<CostPredicate>,
+    pub recall_cost: Option<CostPredicate>,
+    pub forest_power: Option<CostPredicate>,
+    pub mountain_power: Option<CostPredicate>,
+    pub ocean_power: Option<CostPredicate>,
+    pub cost_relation: Option<CostRelation>,
+    pub format: Option<String>,
+    pub banned: Option<bool>,
+    pub errated: Option<bool>,
+    pub suspended: Option<bool>,
+    pub sort: Option<CardsSort>,
+    pub offset: usize,
+    /// Maximum number of cards to hydrate and return (`None` = return all matching cards).
+    pub limit: Option<usize>,
+    pub debug_bga_trigram: bool,
+}
+
+/// Result of an in-process [`QuerySnapshot::search_cards`] query.
+#[derive(Debug, Clone)]
+pub struct CardSearchResult {
+    pub total: u64,
+    pub cards: Vec<CardV2>,
 }
 
 #[derive(Clone)]
@@ -158,7 +216,7 @@ impl QuerySnapshot {
 
     /// Resolve a card reference across both non-unique and unique indexes and hydrate its full
     /// enriched `CardV2` representation.
-    pub(crate) fn card_by_reference(
+    pub fn card_by_reference(
         &self,
         reference: &str,
         debug_bga_trigram: bool,
@@ -190,6 +248,207 @@ impl QuerySnapshot {
 
         self.hydrate_unique(card_index, debug_bga_trigram)
             .map_err(CardLookupError::Query)
+    }
+
+    /// Execute an in-process unified (unique + non-unique) card search directly against this
+    /// snapshot, returning matching enriched [`CardV2`] records without HTTP round-trips or
+    /// 200-card chunk limits.
+    pub fn search_cards(
+        &self,
+        filter: &CardSearchFilter,
+    ) -> std::result::Result<CardSearchResult, QueryError> {
+        let req = self.build_search_request(filter)?;
+        let (unique_bitmap, nonunique_bitmap) = search_bitmaps(self, &req)?;
+        let total = unique_bitmap.len() + nonunique_bitmap.len();
+        let remaining = total.saturating_sub(filter.offset as u64);
+        let limit = match filter.limit {
+            Some(cap) => cap.min(usize::try_from(remaining).unwrap_or(usize::MAX)),
+            None => usize::try_from(remaining).unwrap_or(usize::MAX),
+        };
+        if limit == 0 {
+            return Ok(CardSearchResult {
+                total,
+                cards: Vec::new(),
+            });
+        }
+
+        let picked = select_page(
+            self.index.as_ref(),
+            self.nonunique.as_deref(),
+            &unique_bitmap,
+            &nonunique_bitmap,
+            &req.sort,
+            filter.offset,
+            limit,
+        );
+
+        let mut cards = Vec::with_capacity(picked.len());
+        for item in picked {
+            match item {
+                PickedCard::NonUnique(print_index) => {
+                    if let Some(card) = self.hydrate_nonunique(print_index) {
+                        cards.push(card);
+                    }
+                }
+                PickedCard::Unique(card_index) => {
+                    cards.push(self.hydrate_unique(card_index, filter.debug_bga_trigram)?);
+                }
+            }
+        }
+
+        Ok(CardSearchResult { total, cards })
+    }
+
+    /// Filter an explicit list of card references (`ref`s) with additional predicates (faction,
+    /// subTypes, name, collectorNumber, numeric cost/power filters, etc.), returning matching
+    /// [`CardV2`] records.
+    ///
+    /// Unlike [`Self::search_cards`], an empty or whitespace-only `refs` slice always returns an
+    /// empty `Vec` rather than matching the entire index.
+    pub fn filter_cards_by_refs(
+        &self,
+        refs: &[String],
+        filter: &CardSearchFilter,
+    ) -> std::result::Result<Vec<CardV2>, QueryError> {
+        let normalized_refs = dedupe_trimmed(refs, false);
+        if normalized_refs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut scoped = filter.clone();
+        scoped.refs = normalized_refs;
+        Ok(self.search_cards(&scoped)?.cards)
+    }
+
+    /// Hydrate a batch of Unique and/or non-Unique card references directly in memory (replacement
+    /// for chunked `POST /api/v2/search` `ref[]` calls). Unknown references are silently omitted.
+    pub fn cards_by_references(
+        &self,
+        refs: &[String],
+    ) -> std::result::Result<Vec<CardV2>, QueryError> {
+        self.filter_cards_by_refs(refs, &CardSearchFilter::default())
+    }
+
+    fn build_search_request(
+        &self,
+        filter: &CardSearchFilter,
+    ) -> std::result::Result<SearchRequest, QueryError> {
+        let mut factions = Vec::new();
+        for raw in &filter.factions {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let upper = trimmed.to_ascii_uppercase();
+            if !matches!(upper.as_str(), "AX" | "BR" | "LY" | "MU" | "OR" | "YZ" | "NE") {
+                return Err(QueryError::invalid(format!("unknown faction '{raw}'")));
+            }
+            if !factions.contains(&upper) {
+                factions.push(upper);
+            }
+        }
+
+        let mut rarities = Vec::new();
+        for raw in &filter.rarities {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let code = match trimmed.to_ascii_uppercase().as_str() {
+                "C" | "COMMON" => "C",
+                "R" | "RARE" => "R",
+                "E" | "EXALTED" => "E",
+                "U" | "UNIQUE" => "U",
+                _ => return Err(QueryError::invalid(format!("unknown rarity '{raw}'"))),
+            }
+            .to_string();
+            if !rarities.contains(&code) {
+                rarities.push(code);
+            }
+        }
+
+        let mut card_types = Vec::new();
+        for raw in &filter.card_types {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let upper = match trimmed.to_ascii_uppercase().as_str() {
+                "PERMANENT" => "LANDMARK_PERMANENT".to_string(),
+                other => other.to_string(),
+            };
+            if !card_types.contains(&upper) {
+                card_types.push(upper);
+            }
+        }
+
+        let format = match filter.format.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            None => None,
+            Some(id) => match self.formats.get(id).map(|f| &f.status) {
+                Some(FormatLoadStatus::Ready { .. }) => Some(id.to_string()),
+                Some(FormatLoadStatus::Failed) => {
+                    return Err(QueryError::invalid(format!("format '{id}' failed to load")));
+                }
+                None => return Err(QueryError::invalid(format!("unknown format '{id}'"))),
+            },
+        };
+
+        let name = filter
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let q = filter
+            .q
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        Ok(SearchRequest {
+            q,
+            name,
+            effect_text: None,
+            effects: Vec::new(),
+            effect_mode: EffectCombineMode::And,
+            support_t: Vec::new(),
+            support_c: Vec::new(),
+            support_o: Vec::new(),
+            factions,
+            sets: dedupe_trimmed(&filter.sets, true),
+            rarities,
+            card_types,
+            sub_types: dedupe_trimmed(&filter.sub_types, true),
+            keywords: Vec::new(),
+            keyword_mode: KeywordMode::Or,
+            products: Vec::new(),
+            variations: Vec::new(),
+            serialized: None,
+            family: None,
+            banned: filter.banned,
+            errated: filter.errated,
+            suspended: filter.suspended,
+            main_cost: filter.main_cost.clone(),
+            recall_cost: filter.recall_cost.clone(),
+            mountain_power: filter.mountain_power.clone(),
+            ocean_power: filter.ocean_power.clone(),
+            forest_power: filter.forest_power.clone(),
+            cost_relation: filter.cost_relation,
+            has_no_effect: None,
+            has_zero_power: false,
+            out_of_faction: None,
+            artists: Vec::new(),
+            refs: dedupe_trimmed(&filter.refs, false),
+            collector_numbers: dedupe_trimmed(&filter.collector_numbers, false),
+            format,
+            collection: None,
+            kind: filter.kind,
+            sort: filter.sort.clone(),
+            page: None,
+            offset: Some(filter.offset),
+            limit: filter.limit.unwrap_or(usize::MAX),
+            debug_bga_trigram: filter.debug_bga_trigram,
+        })
     }
 
     /// Build a paginated view of one family: counts matching unique prints in O(family_spans) via
@@ -266,6 +525,25 @@ impl QuerySnapshot {
             non_unique_prints,
         })
     }
+}
+
+fn dedupe_trimmed(values: &[String], uppercase: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in values {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let val = if uppercase {
+            trimmed.to_ascii_uppercase()
+        } else {
+            trimmed.to_string()
+        };
+        if !out.contains(&val) {
+            out.push(val);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

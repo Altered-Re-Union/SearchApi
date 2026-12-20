@@ -1,3 +1,5 @@
+#![cfg(feature = "gcs")]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -95,7 +97,7 @@ fn loads_minimal_fixture_from_object_store() {
 
     let state = load_index_from_object_store(&client).expect("load from object store");
 
-    let index = state.index();
+    let index = state.index().expect("index ready");
     assert_eq!(index.catalog().set, "TEST");
     assert_eq!(index.catalog().total_bit_span, 1);
     assert!(!index.effects_body().is_empty());

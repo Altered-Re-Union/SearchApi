@@ -8,6 +8,5 @@ pub(crate) use cards::{
     page_cards_v2_sorted, subtype_names_from_index,
 };
 pub use error::QueryError;
-pub(crate) use search::{
-    search_bitmaps, KeywordMode, KindFilter, SearchRequest, VariationKind,
-};
+pub use search::KindFilter;
+pub(crate) use search::{search_bitmaps, KeywordMode, SearchRequest, VariationKind};

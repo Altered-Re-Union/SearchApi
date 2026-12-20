@@ -47,8 +47,8 @@ impl IndexSource for DiskIndexSource {
     fn read_version(&self) -> Result<u64> {
         // For compressed `.tar.zst` archives, check file metadata before streaming up to `manifest.json`
         // so unchanged polls avoid decompressing hundreds of MBs on every reload tick.
-        if let Ok(meta) = fs::metadata(&self.index_dir) {
-            if meta.is_file() {
+        if let Ok(meta) = fs::metadata(&self.index_dir)
+            && meta.is_file() {
                 let modified = meta.modified().ok();
                 let file_len = meta.len();
                 let cached = *self
@@ -70,15 +70,13 @@ impl IndexSource for DiskIndexSource {
                         info
                     }
                 };
-                if !info.has_embedded_nonunique {
-                    if let Some(parent_dir) = self.index_dir.parent().filter(|p| p.is_dir()) {
+                if !info.has_embedded_nonunique
+                    && let Some(parent_dir) = self.index_dir.parent().filter(|p| p.is_dir()) {
                         let sibling_nu = read_optional_nonunique_version_from_dir(parent_dir)?;
                         return Ok(info.built_at_secs.max(sibling_nu));
                     }
-                }
                 return Ok(info.built_at_secs);
             }
-        }
         read_effective_version_from_local_path(&self.index_dir)
     }
 

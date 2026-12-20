@@ -43,7 +43,10 @@ async fn effects_returns_memoized_catalog_json() {
 
     // Same bytes as startup memoization (stable across requests).
     let server = test_server();
-    assert_eq!(body.as_ref(), server.app.index().effects_body().as_ref());
+    assert_eq!(
+        body.as_ref(),
+        server.app.index().expect("index ready").effects_body().as_ref()
+    );
 }
 
 #[tokio::test]

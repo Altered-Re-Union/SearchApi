@@ -56,7 +56,7 @@ fn pack_fixture_to_tar_zst(
 }
 
 fn assert_loaded_minimal_index(state: &uniques_http_api::AppState) {
-    let index = state.index();
+    let index = state.index().expect("index ready");
 
     assert_eq!(index.catalog().set, "TEST");
     assert_eq!(index.catalog().total_bit_span, 1);

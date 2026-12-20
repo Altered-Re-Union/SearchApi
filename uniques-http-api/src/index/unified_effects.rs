@@ -194,14 +194,13 @@ impl UnifiedEffectIndex {
         let mut unique_ids_by_type_set: BTreeMap<EffectElementType, BTreeSet<u32>> = BTreeMap::new();
         for entry in &unique.idgd_catalog().entries {
             id_to_type.insert(entry.id_gd, entry.element_type.clone());
-            if !is_pure_reminder_translations(&entry.translations) {
-                if let Some(kind) = EffectElementType::parse(&entry.element_type) {
+            if !is_pure_reminder_translations(&entry.translations)
+                && let Some(kind) = EffectElementType::parse(&entry.element_type) {
                     unique_ids_by_type_set
                         .entry(kind)
                         .or_default()
                         .insert(entry.id_gd);
                 }
-            }
         }
         let unique_ids_by_type = unique_ids_by_type_set
             .into_iter()
@@ -219,14 +218,13 @@ impl UnifiedEffectIndex {
                 let canon_type = id_to_type
                     .entry(canon_id)
                     .or_insert_with(|| entry.element_type.clone());
-                if !is_pure_reminder_translations(&entry.translations) {
-                    if let Some(kind) = EffectElementType::parse(canon_type) {
+                if !is_pure_reminder_translations(&entry.translations)
+                    && let Some(kind) = EffectElementType::parse(canon_type) {
                         nu_ids_by_type_set
                             .entry(kind)
                             .or_default()
                             .insert(canon_id);
                     }
-                }
             }
             for (&(raw_id, line), bmp) in &nu.id_gd_per_line {
                 let canon_id = unique.resolve_id_gd(raw_id);
@@ -259,7 +257,7 @@ impl UnifiedEffectIndex {
                 let unified_body = match serialize_effects_list(&unified_list) {
                     Ok(bytes) => Arc::new(bytes),
                     Err(e) => {
-                        eprintln!(
+                        tracing::error!(
                             "failed to serialize unified effects list: {e:#}; falling back to uniques"
                         );
                         Arc::clone(unique.effects_body())
@@ -273,7 +271,7 @@ impl UnifiedEffectIndex {
                 let nu_body = match serialize_effects_list(&nu_list) {
                     Ok(bytes) => Arc::new(bytes),
                     Err(e) => {
-                        eprintln!("failed to serialize nonunique effects list: {e:#}");
+                        tracing::error!("failed to serialize nonunique effects list: {e:#}");
                         empty_nu_body()
                     }
                 };
@@ -570,7 +568,7 @@ mod tests {
     fn max_main_lines_is_at_least_four_without_nonunique_index() {
         let state = test_state();
         assert_eq!(
-            state.snapshot().effects.max_main_lines(),
+            state.snapshot().expect("snapshot ready").effects.max_main_lines(),
             index_core::compact::MAIN_EFFECT_COUNT as u8
         );
     }

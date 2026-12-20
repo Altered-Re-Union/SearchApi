@@ -133,11 +133,10 @@ impl UniquesIndex {
     ) -> RoaringBitmap {
         let mut out = RoaringBitmap::new();
         for (id_gd, keys) in entries {
-            if keys.iter().any(|k| k.contains(needle)) {
-                if let Some(bmp) = whole.get(id_gd) {
+            if keys.iter().any(|k| k.contains(needle))
+                && let Some(bmp) = whole.get(id_gd) {
                     out |= bmp;
                 }
-            }
         }
         out
     }
@@ -192,8 +191,8 @@ impl UniquesIndex {
         // or consecutive effect lines). Pre-prune to cards owning a fragment pair whose text can
         // cross at least one space boundary of `term`, then verify on CompactCardView without
         // per-card heap allocations.
-        if term.contains(' ') {
-            if let Some(expanded_by_id) = self.effect_expanded_by_id_locale.get(locale) {
+        if term.contains(' ')
+            && let Some(expanded_by_id) = self.effect_expanded_by_id_locale.get(locale) {
                 let mut boundary_cand = RoaringBitmap::new();
                 for (sp, _) in term.match_indices(' ') {
                     let left = &term[..sp];
@@ -203,11 +202,10 @@ impl UniquesIndex {
                     }
                     let mut left_bmp = RoaringBitmap::new();
                     for (id_gd, text) in expanded_by_id {
-                        if !text.is_empty() && text.ends_with(left) {
-                            if let Some(bmp) = self.id_gd_whole.get(id_gd) {
+                        if !text.is_empty() && text.ends_with(left)
+                            && let Some(bmp) = self.id_gd_whole.get(id_gd) {
                                 left_bmp |= bmp;
                             }
-                        }
                     }
                     if let Some(s) = scope {
                         left_bmp &= s;
@@ -217,11 +215,10 @@ impl UniquesIndex {
                     }
                     let mut right_bmp = RoaringBitmap::new();
                     for (id_gd, text) in expanded_by_id {
-                        if !text.is_empty() && Self::fragment_matches_right_boundary(text, right) {
-                            if let Some(bmp) = self.id_gd_whole.get(id_gd) {
+                        if !text.is_empty() && Self::fragment_matches_right_boundary(text, right)
+                            && let Some(bmp) = self.id_gd_whole.get(id_gd) {
                                 right_bmp |= bmp;
                             }
-                        }
                     }
                     left_bmp &= right_bmp;
                     boundary_cand |= left_bmp;
@@ -233,11 +230,10 @@ impl UniquesIndex {
                         for w in words {
                             let mut w_bmp = RoaringBitmap::new();
                             for (id_gd, text) in expanded_by_id {
-                                if text.contains(w) {
-                                    if let Some(bmp) = self.id_gd_whole.get(id_gd) {
+                                if text.contains(w)
+                                    && let Some(bmp) = self.id_gd_whole.get(id_gd) {
                                         w_bmp |= bmp;
                                     }
-                                }
                             }
                             boundary_cand &= w_bmp;
                             if boundary_cand.is_empty() {
@@ -260,7 +256,6 @@ impl UniquesIndex {
                     }
                 }
             }
-        }
         out
     }
 
@@ -287,14 +282,13 @@ impl UniquesIndex {
                     continue;
                 }
                 let resolved = self.resolve_id_gd(id as u32);
-                if let Some(text) = expanded_by_id.get(&resolved) {
-                    if !text.is_empty() {
+                if let Some(text) = expanded_by_id.get(&resolved)
+                    && !text.is_empty() {
                         if !buf.is_empty() {
                             buf.push(' ');
                         }
                         buf.push_str(text);
                     }
-                }
             }
         }
         !buf.is_empty() && buf.contains(phrase)
@@ -702,7 +696,7 @@ impl UniquesIndex {
 
 impl Drop for UniquesIndex {
     fn drop(&mut self) {
-        eprintln!(
+        tracing::info!(
             "UniquesIndex deallocated (built_at_secs={}, dir={})",
             self.manifest.built_at_secs,
             self.index_dir.display(),
@@ -731,11 +725,10 @@ pub(crate) fn build_unique_keyword_bitmaps(
     let mut out: BTreeMap<String, RoaringBitmap> = BTreeMap::new();
     let mut echo = RoaringBitmap::new();
     for entry in &catalog.entries {
-        if entry.ec.is_some() {
-            if let Some(b) = id_gd_per_line.get(&(entry.id_gd, EffectLine::Ec)) {
+        if entry.ec.is_some()
+            && let Some(b) = id_gd_per_line.get(&(entry.id_gd, EffectLine::Ec)) {
                 echo |= b;
             }
-        }
         let Some(en) = entry.translations.get("en_US").map(|t| t.text.as_str()) else {
             continue;
         };

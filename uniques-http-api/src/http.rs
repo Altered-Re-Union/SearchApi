@@ -22,6 +22,16 @@ fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
     }
 }
 
+pub fn api_router(server: ServerState) -> Router {
+    let collections = server.settings.collections.clone();
+    let cards = server.settings.cards.clone();
+    api::router(&collections, &cards).with_state(server)
+}
+
+pub fn internal_reload_router(server: ServerState) -> Router {
+    admin::reload_router().with_state(server)
+}
+
 pub fn app(server: ServerState) -> Router {
     let collections = server.settings.collections.clone();
     let cards = server.settings.cards.clone();

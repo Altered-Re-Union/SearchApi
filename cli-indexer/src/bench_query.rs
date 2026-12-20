@@ -498,6 +498,7 @@ fn summarize_cardinality(timings: &[QueryTimings]) -> CardinalitySummary {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_json_report(
     set: &str,
     opts: &BenchOptions,
@@ -656,11 +657,10 @@ fn push_id_to_bucket(buckets: &mut IdGdQueryBuckets, entry: &CatalogIdEntry) {
                 buckets.conditions.push(entry.id_gd);
             }
         }
-        "OUTPUT" => {
-            if !buckets.outputs.contains(&entry.id_gd) {
+        "OUTPUT"
+            if !buckets.outputs.contains(&entry.id_gd) => {
                 buckets.outputs.push(entry.id_gd);
             }
-        }
         _ => {}
     }
 }
@@ -912,31 +912,28 @@ fn line_intersect_on_line(
 
     if !buckets.triggers.is_empty() || extra.is_some_and(|e| e.element_type == "TRIGGER") {
         let mut u = trigger.get(&line).cloned().unwrap_or_default();
-        if let Some(e) = extra.filter(|e| e.element_type == "TRIGGER") {
-            if let Some(bm) = index.per_line.get(&(e.id_gd, line)) {
+        if let Some(e) = extra.filter(|e| e.element_type == "TRIGGER")
+            && let Some(bm) = index.per_line.get(&(e.id_gd, line)) {
                 u |= bm;
             }
-        }
         groups.push(u);
     }
 
     if !buckets.conditions.is_empty() || extra.is_some_and(|e| e.element_type == "CONDITION") {
         let mut u = condition.get(&line).cloned().unwrap_or_default();
-        if let Some(e) = extra.filter(|e| e.element_type == "CONDITION") {
-            if let Some(bm) = index.per_line.get(&(e.id_gd, line)) {
+        if let Some(e) = extra.filter(|e| e.element_type == "CONDITION")
+            && let Some(bm) = index.per_line.get(&(e.id_gd, line)) {
                 u |= bm;
             }
-        }
         groups.push(u);
     }
 
     if !buckets.outputs.is_empty() || extra.is_some_and(|e| e.element_type == "OUTPUT") {
         let mut u = output.get(&line).cloned().unwrap_or_default();
-        if let Some(e) = extra.filter(|e| e.element_type == "OUTPUT") {
-            if let Some(bm) = index.per_line.get(&(e.id_gd, line)) {
+        if let Some(e) = extra.filter(|e| e.element_type == "OUTPUT")
+            && let Some(bm) = index.per_line.get(&(e.id_gd, line)) {
                 u |= bm;
             }
-        }
         groups.push(u);
     }
 
@@ -955,31 +952,28 @@ fn whole_card_intersect(
 
     if !buckets.triggers.is_empty() || extra.is_some_and(|e| e.element_type == "TRIGGER") {
         let mut u = trigger.clone();
-        if let Some(e) = extra.filter(|e| e.element_type == "TRIGGER") {
-            if let Some(bm) = index.whole_card.get(&e.id_gd) {
+        if let Some(e) = extra.filter(|e| e.element_type == "TRIGGER")
+            && let Some(bm) = index.whole_card.get(&e.id_gd) {
                 u |= bm;
             }
-        }
         groups.push(u);
     }
 
     if !buckets.conditions.is_empty() || extra.is_some_and(|e| e.element_type == "CONDITION") {
         let mut u = condition.clone();
-        if let Some(e) = extra.filter(|e| e.element_type == "CONDITION") {
-            if let Some(bm) = index.whole_card.get(&e.id_gd) {
+        if let Some(e) = extra.filter(|e| e.element_type == "CONDITION")
+            && let Some(bm) = index.whole_card.get(&e.id_gd) {
                 u |= bm;
             }
-        }
         groups.push(u);
     }
 
     if !buckets.outputs.is_empty() || extra.is_some_and(|e| e.element_type == "OUTPUT") {
         let mut u = output.clone();
-        if let Some(e) = extra.filter(|e| e.element_type == "OUTPUT") {
-            if let Some(bm) = index.whole_card.get(&e.id_gd) {
+        if let Some(e) = extra.filter(|e| e.element_type == "OUTPUT")
+            && let Some(bm) = index.whole_card.get(&e.id_gd) {
                 u |= bm;
             }
-        }
         groups.push(u);
     }
 
@@ -1129,6 +1123,7 @@ fn ns_to_ms(ns: u64) -> f64 {
     (ns as f64) / 1_000_000.0
 }
 
+#[allow(clippy::too_many_arguments)]
 fn print_report(
     set: &str,
     seed: u64,

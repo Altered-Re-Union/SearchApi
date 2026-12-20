@@ -1,20 +1,27 @@
 use std::sync::Arc;
 
-use anyhow::Context;
 use tokio::net::TcpListener;
 use uniques_http_api::{
-    app, load_app_state, load_app_state_from_http, load_app_state_from_object_store, load_env,
-    load_settings, reload_nonunique_once, spawn_formats_hot_reload, spawn_hot_reload,
-    spawn_nonunique_hot_reload, AnyIndexSource, DiskIndexSource, HttpIndexClient, HttpIndexSource,
-    IndexSourceKind, NonUniqueOverlaySource, ObjectStoreIndexClient, RemoteIndexSource, ServerState,
+    app, build_reload_source, load_env, load_initial_snapshot, load_settings,
+    reload_nonunique_once, spawn_formats_hot_reload, spawn_hot_reload, spawn_nonunique_hot_reload,
+    AppState, NonUniqueOverlaySource, ServerState,
 };
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
     load_env();
     let settings = Arc::new(load_settings()?);
 
-    let (app_state, reload_source) = load_app_state_and_reload_source(&settings)?;
+    let reload_source = build_reload_source(&settings)?;
+    let snapshot = load_initial_snapshot(&settings, reload_source.as_ref())?;
+    let app_state = AppState::new(snapshot);
     let nonunique_source = NonUniqueOverlaySource::from_settings(&settings)?;
     let server = ServerState {
         app: Arc::new(app_state),
@@ -25,7 +32,7 @@ async fn main() -> anyhow::Result<()> {
 
     if let Some(ref nu_source) = nonunique_source {
         if let Err(err) = reload_nonunique_once(&server.app, &server.settings, nu_source).await {
-            eprintln!("nonunique startup overlay skipped: {err:#}");
+            tracing::warn!("nonunique startup overlay skipped: {err:#}");
         }
         if let Some(interval_secs) = settings.nonunique_reload_interval_secs() {
             spawn_nonunique_hot_reload(
@@ -37,8 +44,8 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    if settings.index.reload.enabled {
-        if let Some(source) = reload_source {
+    if settings.index.reload.enabled
+        && let Some(source) = reload_source {
             spawn_hot_reload(
                 Arc::clone(&server.app),
                 Arc::clone(&settings),
@@ -47,7 +54,6 @@ async fn main() -> anyhow::Result<()> {
                 settings.index.reload.interval_secs()?,
             );
         }
-    }
 
     if let Some(interval_secs) = settings
         .formats
@@ -64,39 +70,7 @@ async fn main() -> anyhow::Result<()> {
     let router = app(server);
     let addr = format!("0.0.0.0:{}", settings.server.port);
     let listener = TcpListener::bind(&addr).await?;
-    println!("Server started successfully at {addr}");
+    tracing::info!("Server started successfully at {addr}");
     axum::serve(listener, router).await?;
     Ok(())
-}
-
-fn load_app_state_and_reload_source(
-    settings: &uniques_http_api::Settings,
-) -> anyhow::Result<(uniques_http_api::AppState, Option<AnyIndexSource>)> {
-    let enable_reload_source = settings.index.reload.enabled || settings.reload_api_key().is_some();
-    match settings.index.source {
-        IndexSourceKind::Disk | IndexSourceKind::Archive => {
-            let path = settings.index_path()?;
-            let reload_source =
-                enable_reload_source.then(|| AnyIndexSource::Disk(DiskIndexSource::new(path.clone())));
-            Ok((load_app_state(settings)?, reload_source))
-        }
-        IndexSourceKind::ObjectStore => {
-            let url = settings.object_store_url()?.to_string();
-            let client = ObjectStoreIndexClient::new(&url)
-                .with_context(|| format!("connect to object store at {url}"))?;
-            let reload_source = enable_reload_source
-                .then(|| AnyIndexSource::Remote(RemoteIndexSource::new(client.clone())));
-            Ok((
-                load_app_state_from_object_store(&client, settings)?,
-                reload_source,
-            ))
-        }
-        IndexSourceKind::Http => {
-            let url = settings.http_index_url()?.to_string();
-            let client = HttpIndexClient::new(url);
-            let reload_source = enable_reload_source
-                .then(|| AnyIndexSource::Http(HttpIndexSource::new(client.clone())));
-            Ok((load_app_state_from_http(&client, settings)?, reload_source))
-        }
-    }
 }

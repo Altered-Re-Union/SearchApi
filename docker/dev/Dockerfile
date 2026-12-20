@@ -12,9 +12,9 @@
 #
 # The build context is THIS folder (docker/dev/), so it ships no app source — the
 # orchestrator bind-mounts the repo at /app and keeps target/ + build/ in volumes.
-# rust:1.86 matches the toolchain the root Dockerfile pins (workspace is edition 2024).
+# rust:1.100 matches the toolchain the root Dockerfile pins (workspace is edition 2024).
 
-FROM rust:1.86-bookworm
+FROM rust:1.100-bookworm
 
 # curl + ca-certificates: download the prebuilt index in the entrypoint
 # (the bookworm base is minimal on tools).

@@ -435,11 +435,10 @@ impl NonUniqueIndexBuilder {
                 if record.card_type.as_deref() != Some("SPELL") {
                     meta.has_non_spell = true;
                 }
-                if let Some(ct) = record.card_type.as_deref() {
-                    if !ct.is_empty() {
+                if let Some(ct) = record.card_type.as_deref()
+                    && !ct.is_empty() {
                         meta.card_types.insert(ct.to_string());
                     }
-                }
             }
         }
     }
@@ -1304,15 +1303,12 @@ fn build_print_effects(
         }
 
         for id in &ids {
-            if let Some(frag) = texts.get(id) {
-                if !frag.keyword_reference.is_empty() {
-                    if let Some(canon) = canonical_keyword(&frag.keyword_reference) {
-                        if canon != "ECHO" {
+            if let Some(frag) = texts.get(id)
+                && !frag.keyword_reference.is_empty()
+                    && let Some(canon) = canonical_keyword(&frag.keyword_reference)
+                        && canon != "ECHO" {
                             kw_set.insert(canon);
                         }
-                    }
-                }
-            }
         }
 
         for locale in LOCALES {

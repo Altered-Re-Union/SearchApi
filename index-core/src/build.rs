@@ -300,6 +300,7 @@ pub fn build_from_cardsdata(
 }
 
 /// Per-card phase timings `(read_ns, parse_ns, process_ns)` when `measure_phases` is true.
+#[allow(clippy::too_many_arguments)]
 fn index_one_card(
     file: &CardFile,
     catalog_builder: &mut CatalogBuilder,
@@ -357,6 +358,7 @@ fn index_one_card(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_card_index(
     card_index: u32,
     card: &CardJson,
@@ -388,6 +390,7 @@ fn apply_card_index(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_index_outputs(
     set: &str,
     dataset_root: &Path,

@@ -18,8 +18,9 @@ use crate::index::{
     QuerySnapshot, UnifiedEffectIndex, UniquesIndex,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum KindFilter {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KindFilter {
+    #[default]
     All,
     UniqueOnly,
     NonUniqueOnly,
@@ -278,11 +279,10 @@ fn build_nonunique_bitmap(
     if !req.rarities.is_empty() {
         let mut combined = RoaringBitmap::new();
         for r in &req.rarities {
-            if r != "U" {
-                if let Some(bmp) = nu.rarity.get(r) {
+            if r != "U"
+                && let Some(bmp) = nu.rarity.get(r) {
                     combined |= bmp;
                 }
-            }
         }
         intersect(&mut acc, combined);
     }
@@ -431,17 +431,15 @@ fn build_nonunique_bitmap(
         intersect(&mut acc, combined);
     }
 
-    if let Some(q) = &req.q {
-        if !q.trim().is_empty() {
+    if let Some(q) = &req.q
+        && !q.trim().is_empty() {
             intersect(&mut acc, nu.bitmap_for_free_text(q));
         }
-    }
 
-    if let Some(name) = &req.name {
-        if !name.trim().is_empty() {
+    if let Some(name) = &req.name
+        && !name.trim().is_empty() {
             intersect(&mut acc, nu.bitmap_for_name_or_ident(name));
         }
-    }
 
     if let Some(effect_text) = &req.effect_text {
         intersect(&mut acc, nu.bitmap_for_effect_contains(effect_text));
@@ -587,7 +585,7 @@ mod tests {
     #[test]
     fn resolved_collection_snapshot_survives_cache_eviction() {
         let state = test_state();
-        let snapshot = state.snapshot();
+        let snapshot = state.snapshot().expect("test snapshot");
         snapshot.collections.insert(
             "deck-evict",
             Arc::new(CollectionBitmaps {

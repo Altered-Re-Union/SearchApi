@@ -4,11 +4,13 @@ use anyhow::{bail, Context, Result};
 use axum::http::HeaderValue;
 use serde::{Deserialize, Deserializer};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Settings {
+    #[serde(default)]
     pub server: ServerSettings,
     #[serde(default)]
     pub http: HttpSettings,
+    #[serde(default)]
     pub index: IndexSettings,
     #[serde(default)]
     pub formats: Option<FormatsSettings>,
@@ -51,6 +53,19 @@ where
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect())
+}
+
+fn deserialize_optional_path<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<PathBuf>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    Ok(raw
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from))
 }
 
 /// `[artists]`: where the artist credit -> searchable names mapping (`artist[]` filter,
@@ -112,11 +127,19 @@ pub struct ServerSettings {
     pub port: u16,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+impl Default for ServerSettings {
+    fn default() -> Self {
+        Self { port: 8080 }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct IndexSettings {
+    #[serde(default)]
     pub source: IndexSourceKind,
     #[serde(default)]
     pub path: Option<String>,
+    #[serde(default)]
     pub reload: ReloadSettings,
     #[serde(default)]
     pub object_store: ObjectStoreSettings,
@@ -145,17 +168,19 @@ pub struct NonUniqueOverlaySettings {
     pub reload_interval_secs: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IndexSourceKind {
+    #[default]
     Disk,
     Archive,
     ObjectStore,
     Http,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct ReloadSettings {
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
     pub interval_secs: Option<u64>,
@@ -201,6 +226,20 @@ pub struct HttpIndexSettings {
     /// public object storage URL). Fetched with a plain GET, no cloud SDK.
     #[serde(default)]
     pub url: String,
+    /// Optional local directory used to cache the downloaded `full_index.tar.zst` archive and
+    /// metadata (`version.json` / `etag` / `sha256`). When set, restarts reuse the cached archive
+    /// when the remote version matches (or fall back to it on transient remote errors), and
+    /// hot-reloads update the cache atomically. Env: `INDEX__HTTP__CACHE_DIR`.
+    #[serde(default, deserialize_with = "deserialize_optional_path")]
+    pub cache_dir: Option<PathBuf>,
+}
+
+impl HttpIndexSettings {
+    pub fn cache_dir(&self) -> Option<&Path> {
+        self.cache_dir
+            .as_deref()
+            .filter(|p| !p.as_os_str().is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -259,6 +298,22 @@ impl Settings {
         Ok(url)
     }
 
+    pub fn http_cache_dir(&self) -> Option<&Path> {
+        self.index.http.cache_dir()
+    }
+
+    /// Validate all settings fields (source paths/URLs, reload interval, formats, CORS, limits).
+    pub fn validate(&self) -> Result<()> {
+        validate_settings(self)
+    }
+
+    /// Load settings purely from `__`-separated environment variables and in-memory defaults
+    /// (without touching `CONFIG_DIR`, `CARGO_MANIFEST_DIR`, TOML files, or the legacy `PORT` env
+    /// variable). Intended for embedding `uniques-http-api` inside a larger host server.
+    pub fn from_env() -> Result<Self> {
+        load_settings_from_env()
+    }
+
     pub fn reload_api_key(&self) -> Option<&str> {
         self.index
             .reload
@@ -277,6 +332,52 @@ impl Settings {
         }
         None
     }
+}
+
+/// Load settings purely from `__`-separated environment variables and in-memory defaults, without
+/// relying on `env!("CARGO_MANIFEST_DIR")`, TOML config files on disk, or legacy `PORT` /
+/// `INDEX_PATH` / `FORMATS_PATH` env vars (avoiding collisions with an embedding host server).
+pub fn load_settings_from_env() -> Result<Settings> {
+    load_settings_from_env_source(config::Environment::default().separator("__"))
+}
+
+fn load_settings_from_env_source(env_source: config::Environment) -> Result<Settings> {
+    const EMBEDDED_DEFAULT_TOML: &str = r#"
+[server]
+port = 8080
+
+[http]
+cors_allowed_origins = []
+
+[index]
+source = "disk"
+
+[index.reload]
+enabled = false
+
+[cards]
+max_post_payload_bytes = 0
+
+[collections]
+max_memory_bytes = 32000000
+time_to_live_secs = 0
+time_to_idle_secs = 0
+max_post_payload_bytes = 0
+"#;
+
+    let settings: Settings = config::Config::builder()
+        .add_source(config::File::from_str(
+            EMBEDDED_DEFAULT_TOML,
+            config::FileFormat::Toml,
+        ))
+        .add_source(env_source)
+        .build()
+        .context("build config from env")?
+        .try_deserialize()
+        .context("deserialize config from env")?;
+
+    validate_settings(&settings)?;
+    Ok(settings)
 }
 
 pub fn load_settings() -> Result<Settings> {
@@ -306,28 +407,25 @@ fn config_dir() -> PathBuf {
 }
 
 fn apply_legacy_env_overrides(settings: &mut Settings) {
-    if let Ok(path) = std::env::var("INDEX_PATH") {
-        if !path.trim().is_empty() {
-            eprintln!("note: INDEX_PATH env override; prefer index.path in config");
+    if let Ok(path) = std::env::var("INDEX_PATH")
+        && !path.trim().is_empty() {
+            tracing::warn!("INDEX_PATH env override; prefer index.path in config");
             settings.index.path = Some(path);
         }
-    }
 
-    if let Ok(port) = std::env::var("PORT") {
-        if let Ok(port) = port.trim().parse::<u16>() {
+    if let Ok(port) = std::env::var("PORT")
+        && let Ok(port) = port.trim().parse::<u16>() {
             settings.server.port = port;
         }
-    }
 
-    if let Ok(secs) = std::env::var("INDEX_RELOAD_INTERVAL_SECS") {
-        if let Ok(secs) = secs.trim().parse::<u64>() {
+    if let Ok(secs) = std::env::var("INDEX_RELOAD_INTERVAL_SECS")
+        && let Ok(secs) = secs.trim().parse::<u64>() {
             settings.index.reload.interval_secs = Some(secs);
         }
-    }
 
-    if let Ok(path) = std::env::var("FORMATS_PATH") {
-        if !path.trim().is_empty() {
-            eprintln!("note: FORMATS_PATH env override; prefer formats.source.path in config");
+    if let Ok(path) = std::env::var("FORMATS_PATH")
+        && !path.trim().is_empty() {
+            tracing::warn!("FORMATS_PATH env override; prefer formats.source.path in config");
             settings.formats = Some(FormatsSettings {
                 source: FormatsSourceConfig::Disk { path },
                 reload_interval_secs: settings
@@ -337,7 +435,6 @@ fn apply_legacy_env_overrides(settings: &mut Settings) {
                     .unwrap_or(0),
             });
         }
-    }
 }
 
 fn validate_settings(settings: &Settings) -> Result<()> {
@@ -353,13 +450,12 @@ fn validate_settings(settings: &Settings) -> Result<()> {
         }
     }
     validate_reload(&settings.index.reload)?;
-    if let Some(formats) = &settings.formats {
-        if formats.reload_interval_secs > 0 && !formats.is_enabled() {
+    if let Some(formats) = &settings.formats
+        && formats.reload_interval_secs > 0 && !formats.is_enabled() {
             bail!(
                 "formats.reload_interval_secs requires formats.source.path or formats.source.manifest_url to be set"
             );
         }
-    }
     validate_http(&settings.http)?;
     validate_collections(&settings.collections)?;
     validate_cards(&settings.cards)?;
@@ -738,5 +834,78 @@ mod tests {
         };
         validate_reload(&reload).unwrap();
         assert_eq!(reload.interval_secs().unwrap(), 30);
+    }
+
+    #[test]
+    fn programmatic_settings_and_env_only_loader_ignore_port_and_parse_cache_dir() {
+        let programmatic = Settings {
+            index: IndexSettings {
+                source: IndexSourceKind::Http,
+                http: HttpIndexSettings {
+                    url: "https://bucket.example/search/full_index.tar.zst".to_string(),
+                    cache_dir: Some(PathBuf::from("/var/cache/search")),
+                },
+                reload: ReloadSettings {
+                    enabled: true,
+                    interval_secs: Some(60),
+                    api_key: Some("secret".to_string()),
+                },
+                ..IndexSettings::default()
+            },
+            ..Settings::default()
+        };
+        programmatic.validate().expect("programmatic settings valid");
+        assert_eq!(
+            programmatic.http_cache_dir(),
+            Some(Path::new("/var/cache/search"))
+        );
+
+        let env_map = std::collections::HashMap::from([
+            ("PORT".to_string(), "9999".to_string()),
+            ("INDEX__SOURCE".to_string(), "http".to_string()),
+            (
+                "INDEX__HTTP__URL".to_string(),
+                "https://bucket.example/search/full_index.tar.zst".to_string(),
+            ),
+            (
+                "INDEX__HTTP__CACHE_DIR".to_string(),
+                " /tmp/altered-cache ".to_string(),
+            ),
+            ("INDEX__RELOAD__ENABLED".to_string(), "true".to_string()),
+            ("INDEX__RELOAD__INTERVAL_SECS".to_string(), "120".to_string()),
+            ("INDEX__RELOAD__API_KEY".to_string(), "k123".to_string()),
+        ]);
+        let env_settings = load_settings_from_env_source(
+            config::Environment::default()
+                .separator("__")
+                .source(Some(env_map)),
+        )
+        .expect("env-only settings valid");
+        assert_eq!(
+            env_settings.server.port, 8080,
+            "env-only loader must not collide with bare PORT"
+        );
+        assert_eq!(env_settings.index.source, IndexSourceKind::Http);
+        assert_eq!(
+            env_settings.http_cache_dir(),
+            Some(Path::new("/tmp/altered-cache"))
+        );
+        assert_eq!(env_settings.reload_api_key(), Some("k123"));
+
+        let blank_cache_map = std::collections::HashMap::from([
+            ("INDEX__SOURCE".to_string(), "http".to_string()),
+            (
+                "INDEX__HTTP__URL".to_string(),
+                "https://bucket.example/search/full_index.tar.zst".to_string(),
+            ),
+            ("INDEX__HTTP__CACHE_DIR".to_string(), "   ".to_string()),
+        ]);
+        let blank_settings = load_settings_from_env_source(
+            config::Environment::default()
+                .separator("__")
+                .source(Some(blank_cache_map)),
+        )
+        .expect("blank cache_dir valid");
+        assert!(blank_settings.http_cache_dir().is_none());
     }
 }

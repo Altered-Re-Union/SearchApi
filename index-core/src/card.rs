@@ -306,75 +306,6 @@ pub fn parse_card_effects(path: &Path) -> Result<Vec<IdGdOccurrence>> {
     Ok(effects_from_card(&load_card(path, None)?))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::bitmap::EffectLine;
-
-    #[test]
-    fn family_metadata_from_fixture() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/card-json/ALT_COREKS_B_AX_06_U_5.json");
-        let card = load_card(&path, None).unwrap();
-        let meta = family_metadata_from_card(&card);
-        assert_eq!(meta.name.get("en_US").map(String::as_str), Some("Ogun"));
-        assert_eq!(meta.artist, "Edward Cheekokseang");
-        assert_eq!(meta.set.reference, "COREKS");
-        assert_eq!(meta.set.code.as_deref(), Some("BTG"));
-        assert_eq!(meta.card_sub_types.len(), 2);
-        assert_eq!(meta.card_sub_types[0].reference, "ENGINEER");
-        assert_eq!(
-            meta.card_sub_types[0].name.get("en_US").map(String::as_str),
-            Some("Engineer")
-        );
-    }
-
-    #[test]
-    fn family_collector_number_from_fixtures() {
-        let cases = [
-            ("ALT_COREKS_B_AX_06_U_5.json", "011"),
-            ("ALT_COREKS_B_MU_22_U_3140.json", "113"),
-            ("ALT_COREKS_B_OR_16_U_6.json", "134"),
-        ];
-        for (file, expected) in cases {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/card-json")
-                .join(file);
-            let card = load_card(&path, None).unwrap();
-            assert_eq!(family_collector_number(&card).as_deref(), Some(expected));
-        }
-    }
-
-    #[test]
-    fn family_collector_number_skips_printed_faction() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/card-json/ALT_COREKS_B_AX_06_U_5.json");
-        let mut card = load_card(&path, None).unwrap();
-        card.collector_number_formatted = Some("ROC-AX-106-U-5".to_string());
-        assert_eq!(family_collector_number(&card).as_deref(), Some("106"));
-    }
-
-    #[test]
-    fn id_gds_per_effect_line_reads_all_nodes_on_each_display() {
-        let json = r#"{
-            "cardElements": [{
-                "cardElementType": { "reference": "MAIN_EFFECT" },
-                "cardEffectDisplays": [{
-                    "cardEffect": {
-                        "cardEffectElements": [
-                            { "idGd": 24, "type": "TRIGGER" },
-                            { "idGd": 191, "type": "CONDITION" }
-                        ]
-                    }
-                }]
-            }]
-        }"#;
-        let card: CardJson = serde_json::from_str(json).unwrap();
-        let pairs = id_gds_per_effect_line(&card);
-        assert!(pairs.contains(&(EffectLine::M1, 24)));
-        assert!(pairs.contains(&(EffectLine::M1, 191)));
-    }
-}
-
 const CARD_NAME_LOCALES: &[&str] = &["en_US", "fr_FR", "de_DE", "es_ES", "it_IT"];
 
 /// Localized card title for catalog / API (`name` field).
@@ -416,11 +347,10 @@ fn localized_subtype_names(sub: &CardSubTypeJson) -> BTreeMap<String, String> {
             .or_insert_with(|| fallback.to_string());
     }
     for locale in CARD_NAME_LOCALES {
-        if !out.contains_key(*locale) {
-            if let Some(en) = out.get("en_US") {
+        if !out.contains_key(*locale)
+            && let Some(en) = out.get("en_US") {
                 out.insert(locale.to_string(), en.clone());
             }
-        }
     }
     out
 }
@@ -492,4 +422,73 @@ pub fn extract_id_gd(path: &Path) -> Result<Vec<u32>> {
         .into_iter()
         .map(|o| o.id_gd)
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bitmap::EffectLine;
+
+    #[test]
+    fn family_metadata_from_fixture() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/card-json/ALT_COREKS_B_AX_06_U_5.json");
+        let card = load_card(&path, None).unwrap();
+        let meta = family_metadata_from_card(&card);
+        assert_eq!(meta.name.get("en_US").map(String::as_str), Some("Ogun"));
+        assert_eq!(meta.artist, "Edward Cheekokseang");
+        assert_eq!(meta.set.reference, "COREKS");
+        assert_eq!(meta.set.code.as_deref(), Some("BTG"));
+        assert_eq!(meta.card_sub_types.len(), 2);
+        assert_eq!(meta.card_sub_types[0].reference, "ENGINEER");
+        assert_eq!(
+            meta.card_sub_types[0].name.get("en_US").map(String::as_str),
+            Some("Engineer")
+        );
+    }
+
+    #[test]
+    fn family_collector_number_from_fixtures() {
+        let cases = [
+            ("ALT_COREKS_B_AX_06_U_5.json", "011"),
+            ("ALT_COREKS_B_MU_22_U_3140.json", "113"),
+            ("ALT_COREKS_B_OR_16_U_6.json", "134"),
+        ];
+        for (file, expected) in cases {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/card-json")
+                .join(file);
+            let card = load_card(&path, None).unwrap();
+            assert_eq!(family_collector_number(&card).as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn family_collector_number_skips_printed_faction() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/card-json/ALT_COREKS_B_AX_06_U_5.json");
+        let mut card = load_card(&path, None).unwrap();
+        card.collector_number_formatted = Some("ROC-AX-106-U-5".to_string());
+        assert_eq!(family_collector_number(&card).as_deref(), Some("106"));
+    }
+
+    #[test]
+    fn id_gds_per_effect_line_reads_all_nodes_on_each_display() {
+        let json = r#"{
+            "cardElements": [{
+                "cardElementType": { "reference": "MAIN_EFFECT" },
+                "cardEffectDisplays": [{
+                    "cardEffect": {
+                        "cardEffectElements": [
+                            { "idGd": 24, "type": "TRIGGER" },
+                            { "idGd": 191, "type": "CONDITION" }
+                        ]
+                    }
+                }]
+            }]
+        }"#;
+        let card: CardJson = serde_json::from_str(json).unwrap();
+        let pairs = id_gds_per_effect_line(&card);
+        assert!(pairs.contains(&(EffectLine::M1, 24)));
+        assert!(pairs.contains(&(EffectLine::M1, 191)));
+    }
 }

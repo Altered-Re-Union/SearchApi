@@ -122,14 +122,13 @@ fn build_nonunique_exclusions(
             if excluded.contains(print_idx) {
                 continue;
             }
-            if let Some(reference) = nu.reference_for(print_idx) {
-                if patterns
+            if let Some(reference) = nu.reference_for(print_idx)
+                && patterns
                     .iter()
                     .any(|pat| nonunique_ref_matches_pattern(reference, pat))
                 {
                     excluded.insert(print_idx);
                 }
-            }
         }
     }
 
@@ -244,11 +243,10 @@ pub fn build_format_bitmap(
                     if !in_unique && !in_nonunique {
                         return Err(anyhow!("unknown set code '{code}'"));
                     }
-                    if let Some(nu) = nonunique {
-                        if let Some(b) = nu.set.get(code) {
+                    if let Some(nu) = nonunique
+                        && let Some(b) = nu.set.get(code) {
                             nonunique_bmp |= b;
                         }
-                    }
                 }
                 unique |= index.set_bitmaps().union_requested(&def.excluded_sets);
             }

@@ -1,7 +1,22 @@
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+pub const VERSION_OBJECT: &str = "version.json";
+pub const ARCHIVE_OBJECT: &str = "full_index.tar.zst";
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct IndexVersionSidecar {
+    pub version: u64,
+    pub archive_object: String,
+    #[serde(default)]
+    pub sha256: Option<String>,
+}
 
 /// Returns the parent directory URL of an archive or sidecar URL, stripping any `?query` or
 /// `#fragment` and trailing slash before splitting at the final `/`.
@@ -30,13 +45,51 @@ pub(crate) fn safe_archive_name(raw: &str) -> Option<&str> {
     }
 }
 
+/// Computes the lowercase hex SHA-256 of `bytes`.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// Computes the lowercase hex SHA-256 of `bytes` and verifies it matches `expected_hex`
 /// (trimmed, ASCII case-insensitive).
 pub(crate) fn verify_sha256(bytes: &[u8], expected_hex: &str, label: &str) -> Result<()> {
-    let actual: String = Sha256::digest(bytes)
+    let actual = sha256_hex(bytes);
+    if actual != expected_hex.trim().to_ascii_lowercase() {
+        bail!("{label} sha256 mismatch: expected {expected_hex}, got {actual}");
+    }
+    Ok(())
+}
+
+/// Streams a file on disk in 64 KiB chunks to compute its SHA-256 hex digest without buffering
+/// the entire file in RAM.
+pub(crate) fn file_sha256_hex(path: &Path) -> Result<String> {
+    let mut file =
+        File::open(path).with_context(|| format!("open {} for sha256", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .with_context(|| format!("read {} for sha256", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher
+        .finalize()
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect();
+        .collect())
+}
+
+/// Verifies a file on disk matches `expected_hex` (trimmed, ASCII case-insensitive) using a
+/// streaming SHA-256 pass.
+pub(crate) fn verify_file_sha256(path: &Path, expected_hex: &str, label: &str) -> Result<()> {
+    let actual = file_sha256_hex(path)?;
     if actual != expected_hex.trim().to_ascii_lowercase() {
         bail!("{label} sha256 mismatch: expected {expected_hex}, got {actual}");
     }

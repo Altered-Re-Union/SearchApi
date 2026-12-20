@@ -84,13 +84,12 @@ pub(crate) fn validate_text_query(field: &str, trimmed: &str) -> ApiResult<()> {
             "parameter '{field}' exceeds maximum length of {MAX_TEXT_QUERY_CHARS} characters"
         )));
     }
-    if let Some(parsed) = SearchQuery::parse(trimmed) {
-        if parsed.terms().len() > MAX_TEXT_QUERY_TERMS {
+    if let Some(parsed) = SearchQuery::parse(trimmed)
+        && parsed.terms().len() > MAX_TEXT_QUERY_TERMS {
             return Err(bad_request(format!(
                 "parameter '{field}' exceeds maximum of {MAX_TEXT_QUERY_TERMS} search terms"
             )));
         }
-    }
     Ok(())
 }
 
@@ -874,7 +873,7 @@ mod tests {
         let state = test_state();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("withFamilies".to_string(), vec!["".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
         assert!(req.with_families);
     }
     #[test]
@@ -882,7 +881,7 @@ mod tests {
         let state = test_state();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("effect[0][t]".to_string(), vec!["191".to_string()]); // CONDITION but using [t]
-        let err = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap_err();
+        let err = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap_err();
         assert_eq!(err.0, StatusCode::BAD_REQUEST);
     }
     #[test]
@@ -892,7 +891,7 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("faction[]".to_string(), vec!["AX".to_string(), "BR".to_string()]);
         params.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
         assert_eq!(req.factions.len(), 2);
         assert!(req.factions.contains(&Faction::Ax));
         assert!(req.factions.contains(&Faction::Br));
@@ -900,7 +899,7 @@ mod tests {
         let mut params2: QueryMultiMap = HashMap::new();
         params2.insert("faction".to_string(), vec!["AX,BR".to_string()]);
         params2.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
-        let req2 = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params2).unwrap();
+        let req2 = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params2).unwrap();
         assert_eq!(req2.factions.len(), 2);
         assert!(req2.factions.contains(&Faction::Ax));
         assert!(req2.factions.contains(&Faction::Br));
@@ -912,7 +911,7 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("faction[]".to_string(), vec!["NOPE".to_string()]);
         params.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
-        let err = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap_err();
+        let err = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap_err();
         assert_eq!(err.0, StatusCode::BAD_REQUEST);
     }
     #[test]
@@ -921,19 +920,19 @@ mod tests {
 
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("set[]".to_string(), vec!["CORE".to_string(), "COREKS".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
         assert_eq!(req.sets.len(), 2);
         assert!(req.sets.contains(&SET_CORE.to_string()));
         assert!(req.sets.contains(&SET_COREKS.to_string()));
 
         let mut params2: QueryMultiMap = HashMap::new();
         params2.insert("set".to_string(), vec!["CORE,COREKS".to_string()]);
-        let req2 = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params2).unwrap();
+        let req2 = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params2).unwrap();
         assert_eq!(req2.sets.len(), 2);
 
         let mut params3: QueryMultiMap = HashMap::new();
         params3.insert("set".to_string(), vec!["core,CORE".to_string()]);
-        let req3 = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params3).unwrap();
+        let req3 = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params3).unwrap();
         assert_eq!(req3.sets, vec![SET_CORE.to_string()]);
     }
 
@@ -942,7 +941,7 @@ mod tests {
         let state = test_state_with_sets();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("set[]".to_string(), vec!["NOPE".to_string()]);
-        let err = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap_err();
+        let err = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap_err();
         assert_eq!(err.0, StatusCode::BAD_REQUEST);
     }
     #[test]
@@ -954,7 +953,7 @@ mod tests {
             "ref[]".to_string(),
             vec!["ALT_TEST_B_AX_01_U_3".to_string(), "ALT_TEST_B_AX_01_U_6".to_string()],
         );
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
         assert_eq!(req.refs.len(), 2);
         assert!(req.refs.contains(&"ALT_TEST_B_AX_01_U_3".to_string()));
         assert!(req.refs.contains(&"ALT_TEST_B_AX_01_U_6".to_string()));
@@ -964,7 +963,7 @@ mod tests {
             "ref".to_string(),
             vec!["ALT_TEST_B_AX_01_U_3,ALT_TEST_B_AX_01_U_6".to_string()],
         );
-        let req2 = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params2).unwrap();
+        let req2 = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params2).unwrap();
         assert_eq!(req2.refs.len(), 2);
     }
 
@@ -976,7 +975,7 @@ mod tests {
             "ref".to_string(),
             vec!["ALT_TEST_B_AX_01_U_3, ,ALT_TEST_B_AX_01_U_3".to_string()],
         );
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
         assert_eq!(req.refs, vec!["ALT_TEST_B_AX_01_U_3".to_string()]);
     }
 
@@ -984,7 +983,7 @@ mod tests {
     fn no_ref_param_yields_empty_refs() {
         let state = test_state();
         let params: QueryMultiMap = HashMap::new();
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
         assert!(req.refs.is_empty());
     }
 
@@ -997,7 +996,7 @@ mod tests {
             "collectorNumber[]".to_string(),
             vec!["BTG-011-U-3".to_string(), "BTG-011-U-6".to_string()],
         );
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
         assert_eq!(req.collector_numbers, vec!["BTG-011-U-3", "BTG-011-U-6"]);
 
         let mut params2: QueryMultiMap = HashMap::new();
@@ -1005,7 +1004,7 @@ mod tests {
             "collectorNumber".to_string(),
             vec!["BTG-011-U-3,BTG-011-U-6".to_string()],
         );
-        let req2 = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params2).unwrap();
+        let req2 = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params2).unwrap();
         assert_eq!(req2.collector_numbers, vec!["BTG-011-U-3", "BTG-011-U-6"]);
     }
 
@@ -1017,7 +1016,7 @@ mod tests {
             "collectorNumber".to_string(),
             vec!["BTG-011-U-3, ,BTG-011-U-3".to_string()],
         );
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
         assert_eq!(req.collector_numbers, vec!["BTG-011-U-3".to_string()]);
     }
 
@@ -1025,7 +1024,7 @@ mod tests {
     fn no_collector_number_param_yields_empty() {
         let state = test_state();
         let params: QueryMultiMap = HashMap::new();
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
         assert!(req.collector_numbers.is_empty());
     }
 
@@ -1034,12 +1033,12 @@ mod tests {
         let state = test_state();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("q".to_string(), vec!["  Kelon  ".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
         assert_eq!(req.q.as_deref(), Some("Kelon"));
 
         let mut blank: QueryMultiMap = HashMap::new();
         blank.insert("q".to_string(), vec!["   ".to_string()]);
-        let req_blank = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &blank).unwrap();
+        let req_blank = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &blank).unwrap();
         assert!(req_blank.q.is_none());
     }
     #[test]
@@ -1050,28 +1049,28 @@ mod tests {
         let mut p1: QueryMultiMap = HashMap::new();
         p1.insert("mainCost".to_string(), vec!["2".to_string()]);
         p1.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
-        let r1 = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &p1).unwrap();
+        let r1 = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &p1).unwrap();
         assert!(matches!(r1.main_cost, Some(CostPredicate::Exact(2))));
 
         // array (with csv)
         let mut p2: QueryMultiMap = HashMap::new();
         p2.insert("mainCost[]".to_string(), vec!["2,3".to_string()]);
         p2.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
-        let r2 = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &p2).unwrap();
+        let r2 = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &p2).unwrap();
         assert!(matches!(r2.main_cost, Some(CostPredicate::AnyOf(_))));
 
         // range
         let mut p3: QueryMultiMap = HashMap::new();
         p3.insert("recallCost[lte]".to_string(), vec!["3".to_string()]);
         p3.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
-        let r3 = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &p3).unwrap();
+        let r3 = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &p3).unwrap();
         assert!(matches!(r3.recall_cost, Some(CostPredicate::RangeBounds(_))));
 
         // multi-bound range
         let mut p3b: QueryMultiMap = HashMap::new();
         p3b.insert("mainCost[gte]".to_string(), vec!["2".to_string()]);
         p3b.insert("mainCost[lte]".to_string(), vec!["4".to_string()]);
-        let r3b = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &p3b).unwrap();
+        let r3b = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &p3b).unwrap();
         match r3b.main_cost {
             Some(CostPredicate::RangeBounds(bounds)) => assert_eq!(bounds.len(), 2),
             other => panic!("expected RangeBounds, got {other:?}"),
@@ -1082,7 +1081,7 @@ mod tests {
         p4.insert("mainCost[]".to_string(), vec!["2".to_string()]);
         p4.insert("mainCost[lte]".to_string(), vec!["3".to_string()]);
         p4.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
-        let err = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &p4).unwrap_err();
+        let err = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &p4).unwrap_err();
         assert_eq!(err.0, StatusCode::BAD_REQUEST);
     }
 
@@ -1092,7 +1091,7 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("mainCost".to_string(), vec!["99".to_string()]);
         params.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
-        let err = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap_err();
+        let err = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap_err();
         assert_eq!(err.0, StatusCode::BAD_REQUEST);
     }
     #[test]
@@ -1101,7 +1100,7 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("cursor".to_string(), vec!["2".to_string()]);
         params.insert("page".to_string(), vec!["2".to_string()]);
-        let err = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap_err();
+        let err = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap_err();
         assert_eq!(err.0, StatusCode::BAD_REQUEST);
     }
     #[test]
@@ -1109,7 +1108,7 @@ mod tests {
         let state = test_state();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("page".to_string(), vec!["0".to_string()]);
-        let err = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap_err();
+        let err = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap_err();
         assert_eq!(err.0, StatusCode::BAD_REQUEST);
     }
     #[test]
@@ -1117,7 +1116,7 @@ mod tests {
         let state = test_state();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("page".to_string(), vec!["3".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
         assert_eq!(req.page, Some(3));
         assert_eq!(req.cursor, None);
     }
@@ -1127,7 +1126,7 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
         params.insert("effectMode".to_string(), vec!["xor".to_string()]);
-        let err = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap_err();
+        let err = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap_err();
         assert_eq!(err.0, StatusCode::BAD_REQUEST);
     }
 
@@ -1137,7 +1136,7 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
         params.insert("effect[0][matchCount]".to_string(), vec!["5".to_string()]);
-        let err = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap_err();
+        let err = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap_err();
         assert_eq!(err.0, StatusCode::BAD_REQUEST);
     }
 
@@ -1146,7 +1145,7 @@ mod tests {
         let state = test_state();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
         assert_eq!(req.filters.effects[0].match_count, 1);
     }
 
@@ -1156,19 +1155,19 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
         params.insert("effect[0][matchCount]".to_string(), vec!["2".to_string()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
         assert_eq!(req.filters.effects[0].match_count, 2);
 
         let mut params3: QueryMultiMap = HashMap::new();
         params3.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
         params3.insert("effect[0][matchCount]".to_string(), vec!["3".to_string()]);
-        let req3 = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params3).unwrap();
+        let req3 = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params3).unwrap();
         assert_eq!(req3.filters.effects[0].match_count, 3);
 
         let mut params4: QueryMultiMap = HashMap::new();
         params4.insert("effect[0][t]".to_string(), vec!["24".to_string()]);
         params4.insert("effect[0][matchCount]".to_string(), vec!["4".to_string()]);
-        let req4 = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params4).unwrap();
+        let req4 = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params4).unwrap();
         assert_eq!(req4.filters.effects[0].match_count, 4);
     }
 
@@ -1177,7 +1176,7 @@ mod tests {
         let state = test_state();
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("effect[0][x]".to_string(), vec!["24".to_string()]);
-        let err = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap_err();
+        let err = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap_err();
         assert_eq!(err.0, StatusCode::BAD_REQUEST);
     }
     #[test]
@@ -1185,11 +1184,11 @@ mod tests {
         let state = test_state();
         let mut enabled: QueryMultiMap = HashMap::new();
         enabled.insert("debug_bga_trigram".to_string(), vec![String::new()]);
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &enabled).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &enabled).unwrap();
         assert!(req.debug_bga_trigram);
 
         let params: QueryMultiMap = HashMap::new();
-        let req = parse_request(state.index().as_ref(), state.formats().as_ref(), false, &state.snapshot().collections, &params).unwrap();
+        let req = parse_request(state.index().unwrap().as_ref(), state.formats().unwrap().as_ref(), false, &state.snapshot().unwrap().collections, &params).unwrap();
         assert!(!req.debug_bga_trigram);
     }
 
@@ -1224,10 +1223,10 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("format".to_string(), vec!["std".to_string()]);
         let err = parse_request(
-            state.index().as_ref(),
+            state.index().unwrap().as_ref(),
             &formats,
             false,
-            &state.snapshot().collections,
+            &state.snapshot().unwrap().collections,
             &params,
         )
         .unwrap_err();
@@ -1241,10 +1240,10 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("format".to_string(), vec!["missing".to_string()]);
         let err = parse_request(
-            state.index().as_ref(),
-            state.formats().as_ref(),
+            state.index().unwrap().as_ref(),
+            state.formats().unwrap().as_ref(),
             true,
-            &state.snapshot().collections,
+            &state.snapshot().unwrap().collections,
             &params,
         )
         .unwrap_err();
@@ -1259,10 +1258,10 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("format".to_string(), vec!["broken".to_string()]);
         let err = parse_request(
-            state.index().as_ref(),
+            state.index().unwrap().as_ref(),
             &formats,
             true,
-            &state.snapshot().collections,
+            &state.snapshot().unwrap().collections,
             &params,
         )
         .unwrap_err();
@@ -1286,10 +1285,10 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("format".to_string(), vec!["std".to_string()]);
         let req = parse_request(
-            state.index().as_ref(),
+            state.index().unwrap().as_ref(),
             &formats,
             true,
-            &state.snapshot().collections,
+            &state.snapshot().unwrap().collections,
             &params,
         )
         .unwrap();
@@ -1312,10 +1311,10 @@ mod tests {
         let mut params: QueryMultiMap = HashMap::new();
         params.insert("collection".to_string(), vec!["deck1".to_string()]);
         let err = parse_request(
-            state.index().as_ref(),
-            state.formats().as_ref(),
+            state.index().unwrap().as_ref(),
+            state.formats().unwrap().as_ref(),
             false,
-            &state.snapshot().collections,
+            &state.snapshot().unwrap().collections,
             &params,
         )
         .unwrap_err();
@@ -1373,10 +1372,10 @@ mod tests {
         params.insert("hasNoEffect".to_string(), vec!["true".to_string()]);
 
         let req = parse_request(
-            state.index().as_ref(),
-            state.formats().as_ref(),
+            state.index().unwrap().as_ref(),
+            state.formats().unwrap().as_ref(),
             false,
-            &state.snapshot().collections,
+            &state.snapshot().unwrap().collections,
             &params,
         )
         .unwrap();
@@ -1389,10 +1388,10 @@ mod tests {
         alias.insert("cardSubTypes".to_string(), vec!["robot".to_string()]);
         alias.insert("hasNoEffect".to_string(), vec!["false".to_string()]);
         let req2 = parse_request(
-            state.index().as_ref(),
-            state.formats().as_ref(),
+            state.index().unwrap().as_ref(),
+            state.formats().unwrap().as_ref(),
             false,
-            &state.snapshot().collections,
+            &state.snapshot().unwrap().collections,
             &alias,
         )
         .unwrap();
@@ -1404,10 +1403,10 @@ mod tests {
         bad_rel.insert("costRelation".to_string(), vec!["nope".to_string()]);
         assert_eq!(
             parse_request(
-                state.index().as_ref(),
-                state.formats().as_ref(),
+                state.index().unwrap().as_ref(),
+                state.formats().unwrap().as_ref(),
                 false,
-                &state.snapshot().collections,
+                &state.snapshot().unwrap().collections,
                 &bad_rel,
             )
             .unwrap_err()
@@ -1419,10 +1418,10 @@ mod tests {
         bad_no_fx.insert("hasNoEffect".to_string(), vec!["maybe".to_string()]);
         assert_eq!(
             parse_request(
-                state.index().as_ref(),
-                state.formats().as_ref(),
+                state.index().unwrap().as_ref(),
+                state.formats().unwrap().as_ref(),
                 false,
-                &state.snapshot().collections,
+                &state.snapshot().unwrap().collections,
                 &bad_no_fx,
             )
             .unwrap_err()

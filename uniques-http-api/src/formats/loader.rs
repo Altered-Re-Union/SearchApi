@@ -243,7 +243,7 @@ fn parse_deck_formats_text(text: &str, label: &str) -> Option<DeckFormatsFile> {
     match serde_json::from_str::<DeckFormatsFile>(text) {
         Ok(parsed) => Some(parsed),
         Err(e) => {
-            eprintln!("formats: failed to parse {label}: {e:#}");
+            tracing::warn!("formats: failed to parse {label}: {e:#}");
             None
         }
     }
@@ -341,7 +341,7 @@ fn load_format_index_from_root(
         Ok(text) => match serde_json::from_str(&text) {
             Ok(entries) => entries,
             Err(e) => {
-                eprintln!(
+                tracing::warn!(
                     "formats: failed to parse {}: {e:#}",
                     manifest_path.display()
                 );
@@ -349,7 +349,7 @@ fn load_format_index_from_root(
             }
         },
         Err(e) => {
-            eprintln!(
+            tracing::warn!(
                 "formats: failed to read {}: {e:#}",
                 manifest_path.display()
             );
@@ -364,7 +364,10 @@ fn load_format_index_from_root(
         ),
         Ok(None) => (None, None),
         Err(e) => {
-            eprintln!("formats: failed to read sibling rules under {}: {e}", root.display());
+            tracing::warn!(
+                "formats: failed to read sibling rules under {}: {e}",
+                root.display()
+            );
             (None, None)
         }
     };
@@ -433,7 +436,7 @@ fn load_format_index_from_http(
     let client = match http_client() {
         Ok(client) => client,
         Err(e) => {
-            eprintln!("formats: {e}");
+            tracing::warn!("formats: {e}");
             return FormatIndex::empty();
         }
     };
@@ -441,7 +444,10 @@ fn load_format_index_from_http(
     let entries = match fetch_manifest(&client, http.manifest_url()) {
         Ok(entries) => entries,
         Err(e) => {
-            eprintln!("formats: failed to load manifest from {}: {e}", http.manifest_url());
+            tracing::warn!(
+                "formats: failed to load manifest from {}: {e}",
+                http.manifest_url()
+            );
             return FormatIndex::empty();
         }
     };
@@ -453,7 +459,7 @@ fn load_format_index_from_http(
         ),
         Ok(None) => (None, None),
         Err(e) => {
-            eprintln!("formats: failed to fetch sibling rules: {e}");
+            tracing::warn!("formats: failed to fetch sibling rules: {e}");
             (None, None)
         }
     };
@@ -507,7 +513,7 @@ fn merge_loaded_results(
         manifest_versions.insert(result.id.clone(), result.version);
 
         if by_id.contains_key(&result.id) {
-            eprintln!(
+            tracing::warn!(
                 "formats: duplicate manifest id {:?}; marking duplicate as failed",
                 result.id
             );
@@ -538,7 +544,7 @@ fn merge_loaded_results(
                 );
             }
             Err(reason) => {
-                eprintln!("formats: failed to load format {:?}: {reason}", result.id);
+                tracing::warn!("formats: failed to load format {:?}: {reason}", result.id);
                 by_id.insert(
                     result.id.clone(),
                     LoadedFormat {

@@ -20,13 +20,13 @@ pub struct CardsIter {
     pub page: Option<u32>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct CardFaction {
     pub code: String,
     pub name: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardSetV2 {
     pub reference: String,
@@ -45,7 +45,7 @@ impl From<&index_core::catalog::FamilySet> for CardSetV2 {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardSubTypeV2 {
     pub reference: String,
@@ -66,7 +66,7 @@ pub struct CardRarityV2 {
     pub name: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardV2 {
     pub reference: String,
@@ -227,7 +227,7 @@ pub(crate) struct AbilityFilters {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CompareOp {
+pub enum CompareOp {
     Gt,
     Gte,
     Lt,
@@ -235,14 +235,14 @@ pub(crate) enum CompareOp {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CostRelation {
+pub enum CostRelation {
     Equal,
     MainHigher,
     RecallHigher,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) enum CostPredicate {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CostPredicate {
     Exact(u8),
     AnyOf(Vec<u8>),
     RangeBounds(Vec<(CompareOp, u8)>),

@@ -140,11 +140,10 @@ pub fn extract_bracket_tokens(text: &str) -> Vec<&str> {
 /// main effect do not falsely classify the card as having a support ability.
 pub fn extract_canonical_keywords(text: &str, out: &mut BTreeSet<String>) {
     for token in extract_bracket_tokens(text) {
-        if let Some(canon) = canonical_keyword(token) {
-            if canon != "ECHO" {
+        if let Some(canon) = canonical_keyword(token)
+            && canon != "ECHO" {
                 out.insert(canon);
             }
-        }
     }
 }
 
@@ -181,11 +180,10 @@ pub fn resolve_keyword_translations<'a>(
         if let Some(by_loc) = keywords.get(canon.as_str()) {
             return Some((by_loc, Some(param.to_string())));
         }
-    } else if canon != norm {
-        if let Some(by_loc) = keywords.get(canon.as_str()) {
+    } else if canon != norm
+        && let Some(by_loc) = keywords.get(canon.as_str()) {
             return Some((by_loc, None));
         }
-    }
     None
 }
 
@@ -221,11 +219,10 @@ fn resolve_keyword_display_for_locale<'a>(
         if let Some(disp) = lookup_nonempty(keywords, &canon, locale) {
             return Some((disp, Some(param.to_string())));
         }
-    } else if canon != norm {
-        if let Some(disp) = lookup_nonempty(keywords, &canon, locale) {
+    } else if canon != norm
+        && let Some(disp) = lookup_nonempty(keywords, &canon, locale) {
             return Some((disp, None));
         }
-    }
     None
 }
 
