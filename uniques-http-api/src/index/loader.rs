@@ -14,7 +14,6 @@ use index_core::idgd_catalog::IdGdCatalog;
 use index_core::path::ParsedCardPath;
 use index_core::stat_index::StatField;
 use roaring::RoaringBitmap;
-use unicode_normalization::UnicodeNormalization;
 
 use crate::config::{ArtistsSettings, Settings};
 use crate::http::api::effects::{build_effects_list, serialize_effects_list};
@@ -204,15 +203,7 @@ impl NameSearchIndex {
 /// Lowercase, strip combining marks, and fold non-NFD ligatures/eszett so `elementaire` matches
 /// `Élémentaire` and `giesserei` matches `Gießerei`.
 pub fn normalize_name_for_search(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    for c in name
-        .nfd()
-        .flat_map(char::to_lowercase)
-        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
-    {
-        crate::index::text_search::push_folded_char(&mut out, c);
-    }
-    out
+    any_ascii::any_ascii(name).to_ascii_lowercase()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -1509,6 +1500,14 @@ mod tests {
         assert_eq!(
             normalize_name_for_search("Élémentaire de Kélon"),
             "elementaire de kelon"
+        );
+        assert_eq!(
+            normalize_name_for_search("GROẞER BWA — Cœur d’Æther"),
+            "grosser bwa - coeur d'aether"
+        );
+        assert_eq!(
+            normalize_name_for_search("Søren Łódź Đorđe Þór Ștefan"),
+            "soren lodz dorde thor stefan"
         );
     }
 

@@ -1,56 +1,34 @@
 //! Word-based text search shared by `q`, `name` and `effectText`.
 //!
-//! Indexed text and queries go through the same [`search_key`] normalization (diacritics
-//! stripped, lowercased, punctuation and non-breaking spaces turned into single regular spaces,
-//! `{J}`-style symbols kept as their own words). A query then matches a text when **every**
-//! term of the [`SearchQuery`] is a substring of that text's key, so `piochez carte` finds
-//! "Piochez une carte." and `pioch` finds "piochez". Terms wrapped in double quotes are kept as
-//! one phrase (`"une carte"`).
-
-use unicode_normalization::UnicodeNormalization;
-
-/// Push `c` into `out`, folding characters that Unicode NFD does not decompose (`ß -> ss`,
-/// `œ -> oe`, `æ -> ae`, `ø -> o`, `ł`/`ŀ -> l`, `đ`/`ð -> d`, `ħ -> h`, `ı -> i`, `ŧ -> t`,
-/// `þ -> th`). Assumes `c` is already lowercased (which also maps `ẞ` → `ß`).
-pub(crate) fn push_folded_char(out: &mut String, c: char) {
-    match c {
-        'ß' => out.push_str("ss"),
-        'œ' => out.push_str("oe"),
-        'æ' => out.push_str("ae"),
-        'ø' => out.push('o'),
-        'ł' | 'ŀ' => out.push('l'),
-        'đ' | 'ð' => out.push('d'),
-        'ħ' => out.push('h'),
-        'ı' => out.push('i'),
-        'ŧ' => out.push('t'),
-        'þ' => out.push_str("th"),
-        _ => out.push(c),
-    }
-}
+//! Indexed text and queries go through the same [`search_key`] normalization (Unicode-to-ASCII
+//! transliteration via `any_ascii`, lowercased, punctuation and non-breaking spaces turned into
+//! single regular spaces, `{J}`-style symbols kept as their own words). A query then matches a text
+//! when **every** term of the [`SearchQuery`] is a substring of that text's key, so `piochez carte`
+//! finds "Piochez une carte." and `pioch` finds "piochez". Terms wrapped in double quotes are kept
+//! as one phrase (`"une carte"`).
 
 /// Normalized form used for text search, on both the indexed side and the query side.
 ///
-/// - diacritics are stripped, letters lowercased, and non-NFD ligatures/eszett folded
-///   (`Élémentaire` → `elementaire`, `Gießerei` → `giesserei`, `Cœur` → `coeur`);
-/// - every run of characters that is neither a letter nor a digit (punctuation, apostrophes,
+/// - `any_ascii` folds diacritics (NFC and NFD), ligatures/eszett (`Élémentaire` → `elementaire`,
+///   `Gießerei` / `GROẞER` → `giesserei` / `grosser`, `Cœur` → `coeur`), non-NFD Latin letters
+///   (`Søren Łódź Đorđe Þór Ștefan` → `soren lodz dorde thor stefan`), and curly apostrophes;
+/// - every run of characters that is neither an ASCII letter nor a digit (punctuation, apostrophes,
 ///   dashes, regular / non-breaking spaces) becomes one regular space;
 /// - `{` and `}` are kept, so game symbols such as `{J}` stay distinct words (`{j}`) instead of
 ///   collapsing into a bare letter that would match almost any text;
 /// - leading/trailing spaces are trimmed.
 pub fn search_key(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+    let ascii = any_ascii::any_ascii(text);
+    let mut out = String::with_capacity(ascii.len());
     let mut pending_space = false;
-    for c in text
-        .nfd()
-        .flat_map(char::to_lowercase)
-        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
-    {
-        if c.is_alphanumeric() || c == '{' || c == '}' {
+    for b in ascii.bytes() {
+        let c = b.to_ascii_lowercase() as char;
+        if c.is_ascii_alphanumeric() || c == '{' || c == '}' {
             if pending_space && !out.is_empty() {
                 out.push(' ');
             }
             pending_space = false;
-            push_folded_char(&mut out, c);
+            out.push(c);
         } else {
             pending_space = true;
         }
@@ -139,6 +117,7 @@ mod tests {
         assert_eq!(SearchQuery::parse(""), None);
         assert_eq!(SearchQuery::parse("   "), None);
         assert_eq!(SearchQuery::parse(" , ; \"\" "), None);
+        assert_eq!(SearchQuery::parse("\u{0301}"), None);
     }
 
     #[test]
