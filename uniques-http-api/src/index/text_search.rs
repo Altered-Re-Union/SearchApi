@@ -10,12 +10,20 @@
 use unicode_normalization::UnicodeNormalization;
 
 /// Push `c` into `out`, folding characters that Unicode NFD does not decompose (`ß -> ss`,
-/// `œ -> oe`, `æ -> ae`). Assumes `c` is already lowercased.
+/// `œ -> oe`, `æ -> ae`, `ø -> o`, `ł`/`ŀ -> l`, `đ`/`ð -> d`, `ħ -> h`, `ı -> i`, `ŧ -> t`,
+/// `þ -> th`). Assumes `c` is already lowercased (which also maps `ẞ` → `ß`).
 pub(crate) fn push_folded_char(out: &mut String, c: char) {
     match c {
         'ß' => out.push_str("ss"),
         'œ' => out.push_str("oe"),
         'æ' => out.push_str("ae"),
+        'ø' => out.push('o'),
+        'ł' | 'ŀ' => out.push('l'),
+        'đ' | 'ð' => out.push('d'),
+        'ħ' => out.push('h'),
+        'ı' => out.push('i'),
+        'ŧ' => out.push('t'),
+        'þ' => out.push_str("th"),
         _ => out.push(c),
     }
 }
@@ -165,9 +173,17 @@ mod tests {
     fn search_key_folds_eszett_and_ligatures() {
         assert_eq!(search_key("Die Gießerei"), "die giesserei");
         assert_eq!(search_key("Großer Bwa"), "grosser bwa");
+        assert_eq!(search_key("GROẞER BWA"), "grosser bwa");
         assert_eq!(search_key("Cœur d'Æther"), "coeur d aether");
+        assert_eq!(
+            search_key("Søren Łódź Đorđe Þór Ștefan E\u{0301}le\u{0301}mentaire"),
+            "soren lodz dorde thor stefan elementaire"
+        );
         assert!(SearchQuery::parse("giesserei")
             .unwrap()
             .matches(&search_key("Die Gießerei")));
+        assert!(SearchQuery::parse("grosser")
+            .unwrap()
+            .matches(&search_key("GROẞER BWA")));
     }
 }
