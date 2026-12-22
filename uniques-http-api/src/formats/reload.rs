@@ -2,9 +2,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::config::Settings;
-use crate::formats::loader::{load_format_index, read_formats_snapshot_key};
+use crate::formats::loader::{read_formats_snapshot_key, try_load_format_index};
 use crate::formats::source::FormatsSource;
-use crate::http::state::AppState;
+use crate::index::AppState;
 use tokio::time::MissedTickBehavior;
 
 pub fn spawn_formats_hot_reload(
@@ -51,12 +51,16 @@ async fn formats_reload_tick(state: &Arc<AppState>, settings: &Settings) -> anyh
     let nonunique = current.nonunique.clone();
     let expected_index = Arc::clone(&current.index);
     let expected_nonunique = current.nonunique.clone();
+    let previous = Arc::clone(&current.formats);
     let state = Arc::clone(state);
 
     let new_formats = tokio::task::spawn_blocking(move || {
-        load_format_index(index.as_ref(), nonunique.as_deref(), &settings)
+        let mut formats = try_load_format_index(index.as_ref(), nonunique.as_deref(), &settings)?;
+        formats.keep_last_good(&previous);
+        Ok::<_, String>(formats)
     })
-    .await?;
+    .await?
+    .map_err(|e| anyhow::anyhow!("{e}; keeping the formats already loaded"))?;
 
     if state.swap_formats_if_same_index(
         &expected_index,
@@ -86,7 +90,7 @@ mod tests {
         ReloadSettings, ServerSettings, Settings,
     };
     use crate::formats::load_format_index;
-    use crate::http::state::{AppState, QuerySnapshot};
+    use crate::index::{AppState, QuerySnapshot};
     use crate::index::loader::{NonUniqueQueryIndex, SET_CORE};
     use crate::index::UniquesIndex;
 
@@ -204,6 +208,48 @@ mod tests {
         let mut bm = RoaringBitmap::from_iter([0, 1]);
         state.formats().apply_to_nonunique("frontier_s05", &mut bm);
         assert_eq!(bm, RoaringBitmap::from_iter([0]), "LY_29 must be excluded after reload");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn reload_tick_keeps_good_formats_and_retries_until_the_files_are_fixed() {
+        let dir = std::env::temp_dir().join(format!("formats_retry_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, text: &str| fs::write(dir.join(name), text).unwrap();
+        let pool = |version: u64| {
+            format!(r#"{{"id":"std","version":{version},"included_refs":["ALT_CORE_B_AX_01_U_1"]}}"#)
+        };
+        write("manifest.json", r#"[{"id":"std","path":"std.json","version":1}]"#);
+        write("std.json", &pool(1));
+
+        let (index, nu) = test_unique_and_nonunique();
+        let settings = test_settings(&dir);
+        let initial = load_format_index(&index, Some(&nu), settings.formats.as_ref().unwrap());
+        let state = Arc::new(AppState::new(QuerySnapshot::from_parts(
+            Arc::new(index),
+            Some(Arc::new(nu)),
+            Arc::new(BTreeMap::new()),
+            Arc::new(initial),
+            CollectionStore::new(&settings.collections),
+        )));
+
+        // The manifest is published before the pool file: the old pool stays in service.
+        write("manifest.json", r#"[{"id":"std","path":"std.json","version":2}]"#);
+        formats_reload_tick(&state, &settings).await.unwrap();
+        assert_eq!(state.formats().validate("std", true), Ok(()));
+        assert!(state.formats().manifest_versions.is_empty());
+
+        // Broken deck rules leave the loaded formats alone.
+        write("deck-formats.json", "{ truncated");
+        assert!(formats_reload_tick(&state, &settings).await.is_err());
+        assert_eq!(state.formats().validate("std", true), Ok(()));
+        fs::remove_file(dir.join("deck-formats.json")).unwrap();
+
+        // Once the pool file is there, the next tick loads it without another manifest change.
+        write("std.json", &pool(2));
+        formats_reload_tick(&state, &settings).await.unwrap();
+        assert_eq!(state.formats().manifest_versions.get("std"), Some(&2));
 
         let _ = fs::remove_dir_all(&dir);
     }

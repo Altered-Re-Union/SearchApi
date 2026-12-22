@@ -54,6 +54,8 @@ pub struct LoadedFormat {
 #[derive(Debug, Clone, Default)]
 pub struct FormatIndex {
     pub by_id: BTreeMap<String, LoadedFormat>,
+    /// Manifest versions of the formats that loaded cleanly. A failed format is left out, so the
+    /// snapshot stays different from the published one and hot reload tries it again.
     pub manifest_versions: BTreeMap<String, u64>,
     /// SHA-256 of the sibling `deck-formats.json` / `formats.json` file used to derive
     /// automatic non-unique exclusions, so rule/banlist updates hot-reload even when
@@ -70,6 +72,24 @@ pub enum FormatResolveError {
 impl FormatIndex {
     pub fn empty() -> Self {
         Self::default()
+    }
+
+    /// Keep serving the last good copy of every format that failed to load this time. Both
+    /// indexes must come from the same card index, since the bitmaps hold its card positions.
+    pub(crate) fn keep_last_good(&mut self, previous: &FormatIndex) {
+        for (id, loaded) in &mut self.by_id {
+            if !matches!(loaded.status, FormatLoadStatus::Failed) {
+                continue;
+            }
+            if let Some(good) = previous
+                .by_id
+                .get(id)
+                .filter(|f| matches!(f.status, FormatLoadStatus::Ready { .. }))
+            {
+                eprintln!("formats: keeping the last good version of {id:?}");
+                *loaded = good.clone();
+            }
+        }
     }
 
     pub fn get(&self, id: &str) -> Option<&LoadedFormat> {
@@ -210,20 +230,27 @@ struct LoadedEntryResult {
     outcome: Result<BuiltFormatBitmaps, String>,
 }
 
+/// Load every format, or none when the manifest or the deck rules cannot be read: formats without
+/// their banlist would show banned cards as legal.
 pub fn load_format_index(
     index: &UniquesIndex,
     nonunique: Option<&NonUniqueQueryIndex>,
     settings: &FormatsSettings,
 ) -> FormatIndex {
-    load_format_index_from_source(index, nonunique, &FormatsSource::from_config(&settings.source))
+    try_load_format_index(index, nonunique, settings).unwrap_or_else(|e| {
+        eprintln!("formats: no format loaded: {e}");
+        FormatIndex::empty()
+    })
 }
 
-fn load_format_index_from_source(
+/// Same as [`load_format_index`], but reports an unreadable manifest or deck rules file so that a
+/// caller holding a good index can keep it.
+pub(crate) fn try_load_format_index(
     index: &UniquesIndex,
     nonunique: Option<&NonUniqueQueryIndex>,
-    source: &FormatsSource,
-) -> FormatIndex {
-    match source {
+    settings: &FormatsSettings,
+) -> Result<FormatIndex, String> {
+    match &FormatsSource::from_config(&settings.source) {
         FormatsSource::Disk(disk) => load_format_index_from_root(index, nonunique, disk.root()),
         FormatsSource::Http(http) => load_format_index_from_http(index, nonunique, http),
     }
@@ -239,14 +266,15 @@ fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
-fn parse_deck_formats_text(text: &str, label: &str) -> Option<DeckFormatsFile> {
-    match serde_json::from_str::<DeckFormatsFile>(text) {
-        Ok(parsed) => Some(parsed),
-        Err(e) => {
-            eprintln!("formats: failed to parse {label}: {e:#}");
-            None
-        }
-    }
+type DeckRules = (Option<DeckFormatsFile>, Option<[u8; 32]>);
+
+fn parse_sibling_rules(sibling: Option<SiblingRulesPayload>) -> Result<DeckRules, String> {
+    let Some(sibling) = sibling else {
+        return Ok((None, None));
+    };
+    let parsed = serde_json::from_str::<DeckFormatsFile>(&sibling.text)
+        .map_err(|e| format!("parse {}: {e}", sibling.label))?;
+    Ok((Some(parsed), Some(sibling.digest)))
 }
 
 struct SiblingRulesPayload {
@@ -335,39 +363,14 @@ fn load_format_index_from_root(
     index: &UniquesIndex,
     nonunique: Option<&NonUniqueQueryIndex>,
     root: &Path,
-) -> FormatIndex {
+) -> Result<FormatIndex, String> {
     let manifest_path = root.join(MANIFEST_FILE);
-    let entries: Vec<FormatsManifestEntry> = match std::fs::read_to_string(&manifest_path) {
-        Ok(text) => match serde_json::from_str(&text) {
-            Ok(entries) => entries,
-            Err(e) => {
-                eprintln!(
-                    "formats: failed to parse {}: {e:#}",
-                    manifest_path.display()
-                );
-                return FormatIndex::empty();
-            }
-        },
-        Err(e) => {
-            eprintln!(
-                "formats: failed to read {}: {e:#}",
-                manifest_path.display()
-            );
-            return FormatIndex::empty();
-        }
-    };
+    let text = std::fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("read {}: {e}", manifest_path.display()))?;
+    let entries: Vec<FormatsManifestEntry> = serde_json::from_str(&text)
+        .map_err(|e| format!("parse {}: {e}", manifest_path.display()))?;
 
-    let (deck_formats, rules_digest) = match read_sibling_rules_from_disk(root) {
-        Ok(Some(sibling)) => (
-            parse_deck_formats_text(&sibling.text, &sibling.label),
-            Some(sibling.digest),
-        ),
-        Ok(None) => (None, None),
-        Err(e) => {
-            eprintln!("formats: failed to read sibling rules under {}: {e}", root.display());
-            (None, None)
-        }
-    };
+    let (deck_formats, rules_digest) = parse_sibling_rules(read_sibling_rules_from_disk(root)?)?;
     let deck_formats_ref = deck_formats.as_ref();
 
     let results: Vec<LoadedEntryResult> = std::thread::scope(|s| {
@@ -395,7 +398,7 @@ fn load_format_index_from_root(
             .collect()
     });
 
-    merge_loaded_results(results, rules_digest)
+    Ok(merge_loaded_results(results, rules_digest))
 }
 
 const HTTP_TIMEOUT_SECS: u64 = 30;
@@ -429,34 +432,12 @@ fn load_format_index_from_http(
     index: &UniquesIndex,
     nonunique: Option<&NonUniqueQueryIndex>,
     http: &HttpFormatsSource,
-) -> FormatIndex {
-    let client = match http_client() {
-        Ok(client) => client,
-        Err(e) => {
-            eprintln!("formats: {e}");
-            return FormatIndex::empty();
-        }
-    };
+) -> Result<FormatIndex, String> {
+    let client = http_client()?;
+    let entries = fetch_manifest(&client, http.manifest_url())?;
 
-    let entries = match fetch_manifest(&client, http.manifest_url()) {
-        Ok(entries) => entries,
-        Err(e) => {
-            eprintln!("formats: failed to load manifest from {}: {e}", http.manifest_url());
-            return FormatIndex::empty();
-        }
-    };
-
-    let (deck_formats, rules_digest) = match read_sibling_rules_from_http(&client, http) {
-        Ok(Some(sibling)) => (
-            parse_deck_formats_text(&sibling.text, &sibling.label),
-            Some(sibling.digest),
-        ),
-        Ok(None) => (None, None),
-        Err(e) => {
-            eprintln!("formats: failed to fetch sibling rules: {e}");
-            (None, None)
-        }
-    };
+    let (deck_formats, rules_digest) =
+        parse_sibling_rules(read_sibling_rules_from_http(&client, http)?)?;
     let deck_formats_ref = deck_formats.as_ref();
 
     let results: Vec<LoadedEntryResult> = std::thread::scope(|s| {
@@ -493,7 +474,7 @@ fn load_format_index_from_http(
             .collect()
     });
 
-    merge_loaded_results(results, rules_digest)
+    Ok(merge_loaded_results(results, rules_digest))
 }
 
 fn merge_loaded_results(
@@ -504,13 +485,12 @@ fn merge_loaded_results(
     let mut manifest_versions = BTreeMap::new();
 
     for result in results {
-        manifest_versions.insert(result.id.clone(), result.version);
-
         if by_id.contains_key(&result.id) {
             eprintln!(
                 "formats: duplicate manifest id {:?}; marking duplicate as failed",
                 result.id
             );
+            manifest_versions.remove(&result.id);
             by_id.insert(
                 result.id.clone(),
                 LoadedFormat {
@@ -523,6 +503,7 @@ fn merge_loaded_results(
 
         match result.outcome {
             Ok(built) => {
+                manifest_versions.insert(result.id.clone(), result.version);
                 by_id.insert(
                     result.id.clone(),
                     LoadedFormat {
@@ -664,6 +645,31 @@ mod tests {
             loaded.get("std").unwrap().status,
             FormatLoadStatus::Failed
         ));
+        assert!(
+            loaded.manifest_versions.is_empty(),
+            "a failed format must not count as up to date"
+        );
+    }
+
+    #[test]
+    fn broken_deck_rules_load_no_format() {
+        let dir = std::env::temp_dir().join(format!("formats_rules_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("manifest.json"),
+            r#"[{"id":"std","path":"std.json","version":1}]"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("std.json"),
+            r#"{"id":"std","version":1,"included_refs":["ALT_CORE_B_AX_01_U_1"]}"#,
+        )
+        .unwrap();
+        fs::write(dir.join("deck-formats.json"), "{ truncated").unwrap();
+
+        let loaded = load_format_index(&test_index(), None, &formats_settings(&dir));
+        assert!(loaded.by_id.is_empty(), "formats must not load without their banlist");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
