@@ -1,14 +1,36 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Context;
-use axum::body::Bytes;
+use bytes::Bytes;
 use index_core::effect_text::{
     is_pure_reminder_translations, strip_trailing_reminder, EffectElementType, TranslationText,
 };
 use index_core::idgd_catalog::{IdGdCatalog, IdGdCatalogEntry};
 use index_core::nonunique::NonUniqueIdGdEntry;
+use serde::Serialize;
 
-use super::models::{EffectPartWithRegion, EffectsListResponse};
+/// `GET /api/v2/effects` response body (see `docs/api-spec.md`).
+#[derive(Debug, Clone, Serialize)]
+pub struct EffectsListResponse {
+    pub triggers: Vec<EffectPartWithRegion>,
+    pub conditions: Vec<EffectPartWithRegion>,
+    pub output: Vec<EffectPartWithRegion>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectPartWithRegion {
+    pub id_gd: u32,
+    pub text: BTreeMap<String, String>,
+    pub is_echo: bool,
+    pub is_main: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub duplicated_id_gd: Vec<u32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub spell_only: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub card_types: Vec<String>,
+}
 
 /// Build the effects list from `idgd_catalog.json` entries (uniques only).
 pub fn build_effects_list(catalog: &IdGdCatalog) -> EffectsListResponse {

@@ -1660,7 +1660,7 @@ async fn audit_regressions_collector_variations_sorting_frontier_text_and_rules_
     // plus an ALIZE family (LY_39, collector 045) with an OOF unique (playable YZ = code 6).
     fs::write(
         bundle_dir.join("manifest.json"),
-        r#"{"version":1,"set":"ALL_SETS","kind":"merge","built_at_secs":100,"card_count":3,"id_gd_count":0,"total_bit_span":3,"family_count":3}"#,
+        r#"{"version":2,"set":"ALL_SETS","kind":"merge","built_at_secs":100,"card_count":3,"id_gd_count":0,"total_bit_span":3,"family_count":3}"#,
     )
     .unwrap();
     fs::write(

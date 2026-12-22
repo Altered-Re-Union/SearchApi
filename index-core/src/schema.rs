@@ -4,6 +4,11 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Version of the unique index files, written to `manifest.json`. Increase it with every change
+/// that an older server would misread (e.g. the `cards.bin` record size): the server refuses any
+/// other version. CardApi's Dockerfile checks this line to pin the indexer it bundles.
+pub const UNIQUE_INDEX_VERSION: u32 = 2;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndexManifest {
     pub version: u32,

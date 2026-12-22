@@ -12,7 +12,7 @@ use crate::progress::{BuildProgress, DiscoveryProgress, WriteProgress};
 use crate::stat_index::{StatIndex, StatIndexBuilder};
 use crate::status_index::StatusFlagsBuilder;
 use anyhow::Result;
-use crate::schema::IndexManifest;
+use crate::schema::{IndexManifest, UNIQUE_INDEX_VERSION};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -438,7 +438,7 @@ fn write_index_outputs(
 
     let manifest = Manifest {
         manifest: IndexManifest {
-            version: 1,
+            version: UNIQUE_INDEX_VERSION,
             set: set.to_string(),
             kind: None,
             built_at_secs,

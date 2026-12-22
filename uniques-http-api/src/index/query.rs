@@ -1,5 +1,6 @@
 mod cards;
 mod error;
+pub(crate) mod models;
 pub(crate) mod search;
 
 pub(crate) use cards::{

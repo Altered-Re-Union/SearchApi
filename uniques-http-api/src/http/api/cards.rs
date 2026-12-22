@@ -1,5 +1,4 @@
 mod handlers;
-pub(crate) mod models;
 #[cfg(test)]
 pub(crate) mod test_support;
 
@@ -11,7 +10,7 @@ use axum::Router;
 use crate::config::CardsSettings;
 use crate::http::ServerState;
 
-pub use models::{CardV2, CardsIter, CardsResponse};
+pub use crate::index::query::models::{CardV2, CardsIter, CardsResponse};
 
 pub fn router(cards: &CardsSettings) -> Router<ServerState> {
     use axum::routing::get;

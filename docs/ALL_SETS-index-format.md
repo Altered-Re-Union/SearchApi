@@ -24,12 +24,12 @@ The **merged set name** is the final path component of `--out` (e.g. `ALL_SETS`)
 ### Two complementary bit spaces (`card_index` vs `print_index`)
 
 1. **Unique bit space (`ALL_SETS/`, `card_index`)**:
-   - **`card_index`**: zero-based `u32` (`0 <= card_index < catalog.total_bit_span`) used in root Roaring bitmaps and 32-byte `cards.bin`.
+   - **`card_index`**: zero-based `u32` (`0 <= card_index < catalog.total_bit_span`) used in root Roaring bitmaps and 36-byte `cards.bin`.
    - Grouped by positional **family** (`family_id = "{faction}_{family_number}"`, e.g. `AX_04`), aligned on `UniqueID`:
      ```text
      card_index = family.start_bit + (UniqueID - 1)
      ```
-   - Each family span has length `max_unique_id`. Missing `UniqueID`s within `1..=max_unique_id` are **padding**: no bitmap contains those bits, and their 32-byte `cards.bin` rows are **all zero bytes**.
+   - Each family span has length `max_unique_id`. Missing `UniqueID`s within `1..=max_unique_id` are **padding**: no bitmap contains those bits, and their 36-byte `cards.bin` rows are **all zero bytes**.
 2. **Non-unique bit space (`ALL_SETS/nonunique/`, `print_index`)**:
    - **`print_index`**: zero-based `u32` (`0 <= print_index < nonunique_catalog.references.len()`) over a flat list of non-unique prints sorted by `(card_family_id, reference)` with **no padding**.
 
@@ -55,7 +55,7 @@ The merged unique index interleaves cards to keep shared families adjacent:
 ALL_SETS/
   catalog.json
   manifest.json
-  cards.bin                   # 32 bytes × catalog.total_bit_span (Unique compact records)
+  cards.bin                   # 36 bytes × catalog.total_bit_span (Unique compact records)
   idgd_catalog.json
   id_gd/
     <id_gd>.roar
@@ -512,9 +512,11 @@ Optional registry of custom reference-list filters registered via `cli-indexer a
 
 ### `manifest.json` (root unique / merged manifest)
 
+`version` is the format version of the unique index files (`UNIQUE_INDEX_VERSION` in `index-core/src/schema.rs`). The server and `cli-indexer merge` refuse any other version; increase it with every change an older server would misread. Version 1 had 32-byte `cards.bin` records.
+
 ```json
 {
-  "version": 1,
+  "version": 2,
   "set": "ALL_SETS",
   "kind": "merge",
   "built_at_secs": 1710000000,
@@ -713,7 +715,7 @@ All `.roar` files under `nonunique/` are sparse (omitted when empty):
 ## Reference implementation sources
 
 - `index-core/src/catalog.rs` (`Catalog`, `FamilyEntry` schema + bit/reference resolution)
-- `index-core/src/compact.rs` (Unique 32-byte `cards.bin` layout)
+- `index-core/src/compact.rs` (Unique 36-byte `cards.bin` layout)
 - `index-core/src/idgd_catalog.rs` (`IdGdCatalog`, `IdGdCatalogEntry` with `is_main` / `is_echo` / `duplicated_id_gd`)
 - `index-core/src/stat_index.rs` (`stats_summary.json` + bucket layout)
 - `index-core/src/faction_index.rs` (`factions_summary.json` + faction bitmaps)

@@ -3,7 +3,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
-use crate::http::api::cards::models::EffectCombineMode;
+use crate::index::query::models::EffectCombineMode;
 use crate::http::api::cards::parse::{
     parse_match_count_with_max, parse_query_multimap, QueryMultiMap,
 };

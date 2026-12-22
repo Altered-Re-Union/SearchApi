@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::body::Bytes;
+use bytes::Bytes;
 use index_core::artist_credits::ArtistCredits;
 use index_core::bitmap::EffectLine;
 use index_core::catalog::Catalog;

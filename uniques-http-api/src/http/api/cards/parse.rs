@@ -10,7 +10,7 @@ use crate::formats::{FormatIndex, FormatResolveError};
 use crate::http::api::error::{bad_request, collection_not_loaded, internal_server_error, ApiResult};
 use crate::index::text_search::SearchQuery;
 use crate::index::UniquesIndex;
-use super::models::{
+use crate::index::query::models::{
     AbilityFilters, CardsRequest, CardsSort, CompareOp, CostPredicate, CostRelation,
     EffectCombineMode, EffectSlotFilter, IdGdSelector, SortDir, SortField,
 };
@@ -866,7 +866,7 @@ mod tests {
 
     use super::*;
     use crate::formats::{FormatIndex, FormatLoadStatus, LoadedFormat};
-    use crate::http::api::cards::models::CostPredicate;
+    use crate::index::query::models::CostPredicate;
     use crate::http::api::cards::test_support::{test_state, test_state_with_sets};
     use crate::index::loader::{SET_CORE, SET_COREKS};
     #[test]

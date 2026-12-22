@@ -111,3 +111,13 @@ See [CLI reference — `uniques-http-api`](docs/cli-reference.md#uniques-http-ap
 The root [`Dockerfile`](Dockerfile) builds a multi-stage production container image (`APP_ENV=production`, `CONFIG_DIR=/app/config`, `PORT=8080`).
 
 Unlike earlier setups, the image **does not embed the card index** at build time: it copies `uniques-http-api/config/default.toml` and `./deployment/production.toml` (create an empty `deployment/production.toml` if you rely solely on defaults and `INDEX__*` runtime environment variables) and loads the index from the configured `[index]` source (`object_store`, `http`, or a mounted `disk`/`archive` volume) at startup.
+
+### Releasing a new index format
+
+The server only loads indexes whose `manifest.json` has its own `UNIQUE_INDEX_VERSION` (`index-core/src/schema.rs`). When a release changes that version:
+
+1. Merge this repository, then rebuild the CardApi image: its Dockerfile builds `cli-indexer` from here and fails if `INDEXER_FORMAT_VERSION` differs.
+2. Publish an index built by that image. A running server of the previous version keeps the index it has in memory, but **must not be restarted** before step 3: it cannot read the new files.
+3. Deploy the new server.
+
+To roll back, publish the previous index again before starting the previous server.

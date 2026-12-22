@@ -168,8 +168,8 @@ impl ObjectStoreIndexClient {
     }
 }
 
-pub fn load_index_from_object_store(client: &ObjectStoreIndexClient) -> Result<crate::http::state::AppState> {
-    Ok(crate::http::state::AppState::new_with_index(load_uniques_index_from_object_store(client)?))
+pub fn load_index_from_object_store(client: &ObjectStoreIndexClient) -> Result<crate::index::AppState> {
+    Ok(crate::index::AppState::new_with_index(load_uniques_index_from_object_store(client)?))
 }
 
 pub fn load_uniques_index_from_object_store(client: &ObjectStoreIndexClient) -> Result<crate::index::UniquesIndex> {
@@ -193,7 +193,7 @@ pub fn load_bundle_from_object_store(
 pub fn load_app_state_from_object_store(
     client: &ObjectStoreIndexClient,
     settings: &crate::config::Settings,
-) -> Result<crate::http::state::AppState> {
+) -> Result<crate::index::AppState> {
     use super::build_app_state;
 
     let bundle = load_bundle_from_object_store(client)?;

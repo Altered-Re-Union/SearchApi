@@ -16,8 +16,8 @@ use index_core::stat_index::StatField;
 use roaring::RoaringBitmap;
 
 use crate::config::{ArtistsSettings, Settings};
-use crate::http::api::effects::{build_effects_list, serialize_effects_list};
-use crate::http::state::AppState;
+use crate::index::effects_list::{build_effects_list, serialize_effects_list};
+use crate::index::AppState;
 use crate::index::text_search::{search_key, SearchQuery};
 use crate::index::{QuerySnapshot, UniquesIndex};
 
@@ -40,7 +40,7 @@ pub use storage::IndexStorage;
 
 use storage::{read_json, read_roar, read_roar_id_gd};
 
-pub use index_core::schema::{FactionsSummary, IndexManifest, StatsSummary};
+pub use index_core::schema::{FactionsSummary, IndexManifest, StatsSummary, UNIQUE_INDEX_VERSION};
 pub(crate) use index_core::set_code::set_release_rank;
 
 pub const SET_CORE: &str = "CORE";
@@ -932,6 +932,16 @@ pub fn load_uniques_index_from(storage: &impl IndexStorage) -> Result<UniquesInd
 
     eprintln!("loading index from {}", index_dir.display());
 
+    let manifest: IndexManifest = read_json(storage, "manifest.json")?;
+    if manifest.version != UNIQUE_INDEX_VERSION {
+        bail!(
+            "index format version {} in {}, but this server reads version {UNIQUE_INDEX_VERSION}: \
+             rebuild the index with the indexer of the same revision",
+            manifest.version,
+            index_dir.display()
+        );
+    }
+
     let catalog: Catalog = read_json(storage, "catalog.json").with_context(|| "load catalog.json")?;
     eprintln!(
         "  catalog: {} families, total_bit_span={}",
@@ -939,7 +949,6 @@ pub fn load_uniques_index_from(storage: &impl IndexStorage) -> Result<UniquesInd
         catalog.total_bit_span
     );
 
-    let manifest: IndexManifest = read_json(storage, "manifest.json")?;
     let idgd_catalog: IdGdCatalog = read_json(storage, "idgd_catalog.json")?;
     let stats_summary: StatsSummary = read_json(storage, "stats_summary.json")?;
     let factions_summary: FactionsSummary = read_json(storage, "factions_summary.json")?;
@@ -1533,6 +1542,21 @@ mod tests {
         assert_eq!(sort.set_date_asc[1].start, 0);
         assert_eq!(sort.set_date_desc[0].start, 2);
         assert_eq!(sort.set_date_desc[1].start, 0);
+    }
+
+    #[test]
+    fn load_uniques_index_rejects_another_format_version() {
+        let dir = std::env::temp_dir().join(format!("index_version_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("manifest.json"),
+            r#"{"version":1,"set":"TEST","built_at_secs":0,"card_count":0,"id_gd_count":0,"total_bit_span":0,"family_count":0}"#,
+        )
+        .unwrap();
+        let storage = DiskIndexStorage::new(&dir).unwrap();
+        let err = load_uniques_index_from(&storage).err().expect("version 1 is refused");
+        assert!(err.to_string().contains("index format version 1"), "got: {err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

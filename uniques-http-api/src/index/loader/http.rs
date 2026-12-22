@@ -61,8 +61,8 @@ pub fn load_bundle_from_http(client: &HttpIndexClient) -> Result<super::LoadedIn
     super::load_bundle_from_storage(&storage)
 }
 
-pub fn load_index_from_http(client: &HttpIndexClient) -> Result<crate::http::state::AppState> {
-    Ok(crate::http::state::AppState::new_with_index(
+pub fn load_index_from_http(client: &HttpIndexClient) -> Result<crate::index::AppState> {
+    Ok(crate::index::AppState::new_with_index(
         load_uniques_index_from_http(client)?,
     ))
 }
@@ -70,7 +70,7 @@ pub fn load_index_from_http(client: &HttpIndexClient) -> Result<crate::http::sta
 pub fn load_app_state_from_http(
     client: &HttpIndexClient,
     settings: &crate::config::Settings,
-) -> Result<crate::http::state::AppState> {
+) -> Result<crate::index::AppState> {
     use super::build_app_state;
 
     let bundle = load_bundle_from_http(client)?;
