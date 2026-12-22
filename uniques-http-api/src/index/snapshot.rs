@@ -7,7 +7,7 @@ use index_core::family_catalog::FamilyCatalogEntry;
 use crate::collections::CollectionStore;
 use crate::config::{ArtistsSettings, CollectionsSettings, FormatsSettings};
 use crate::formats::{load_format_index, FormatIndex};
-use crate::http::api::cards::CardV2;
+use crate::index::query::models::CardV2;
 use crate::index::{
     card_v2_from_index, enrich_unique_card_v2, nonunique_card_v2, subtype_names_from_index,
     CardResolveError, NonUniqueQueryIndex, QueryError, UnifiedEffectIndex, UniquesIndex,

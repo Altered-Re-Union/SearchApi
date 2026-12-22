@@ -14,7 +14,7 @@ use crate::index::loader::{FamilySpanRange, NonUniqueQueryIndex};
 use crate::index::UniquesIndex;
 
 use super::error::{QueryError, QueryResult};
-use crate::http::api::cards::models::{
+use crate::index::query::models::{
     CardAbilityElementV2, CardAbilityKind, CardAbilityV2, CardFaction, CardRarityV2, CardSetV2,
     CardSubTypeV2, CardTypeV2, CardV2, CardsRequest, CardsSort, CompareOp, CostPredicate,
     CostRelation, EffectCombineMode, FamilyMatchV2, SortDir, SortField,
@@ -1327,7 +1327,7 @@ mod tests {
     use crate::http::api::cards::parse::{parse_request, QueryMultiMap};
     use crate::http::api::cards::test_support::{test_state, test_state_with_sets};
     use crate::index::loader::{SET_CORE, SET_COREKS};
-    use crate::http::api::cards::models::EffectCombineMode;
+    use crate::index::query::models::EffectCombineMode;
     use std::collections::HashMap;
     #[test]
     fn empty_name_treated_as_no_filter() {

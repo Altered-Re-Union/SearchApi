@@ -1,31 +1,6 @@
-use std::collections::BTreeMap;
-
 use serde::Serialize;
 
 // --- Response bodies ---
-
-/// `GET /api/v2/effects` response body (see `docs/api-spec.md`).
-#[derive(Debug, Clone, Serialize)]
-pub struct EffectsListResponse {
-    pub triggers: Vec<EffectPartWithRegion>,
-    pub conditions: Vec<EffectPartWithRegion>,
-    pub output: Vec<EffectPartWithRegion>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EffectPartWithRegion {
-    pub id_gd: u32,
-    pub text: BTreeMap<String, String>,
-    pub is_echo: bool,
-    pub is_main: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub duplicated_id_gd: Vec<u32>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub spell_only: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub card_types: Vec<String>,
-}
 
 /// `GET /api/v2/effects/filtered` response body.
 #[derive(Debug, Serialize)]

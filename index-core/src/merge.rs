@@ -162,6 +162,14 @@ fn load_sources(index_dir: &Path, sets: &[String]) -> Result<Vec<SourceIndex>> {
             .with_context(|| format!("read {}", manifest_path.display()))?;
         let manifest: crate::schema::IndexManifest = serde_json::from_str(&manifest_text)
             .with_context(|| format!("parse {}", manifest_path.display()))?;
+        if manifest.version != crate::schema::UNIQUE_INDEX_VERSION {
+            return Err(anyhow!(
+                "{} has format version {}, expected {}: rebuild this set before merging",
+                manifest_path.display(),
+                manifest.version,
+                crate::schema::UNIQUE_INDEX_VERSION
+            ));
+        }
         if manifest.set != *set {
             return Err(anyhow!(
                 "manifest set mismatch for {}: expected {}, got {}",
@@ -779,7 +787,7 @@ fn write_manifest(
 
     let manifest = MergeManifestOut {
         manifest: crate::schema::IndexManifest {
-            version: 1,
+            version: crate::schema::UNIQUE_INDEX_VERSION,
             set: merged_set_name.to_string(),
             kind: Some("merge".to_string()),
             built_at_secs,

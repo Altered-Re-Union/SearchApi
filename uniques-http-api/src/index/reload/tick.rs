@@ -1,5 +1,5 @@
 use crate::config::Settings;
-use crate::http::state::AppState;
+use crate::index::AppState;
 use crate::index::QuerySnapshot;
 
 use super::source::IndexSource;

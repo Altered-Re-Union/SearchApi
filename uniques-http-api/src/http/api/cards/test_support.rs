@@ -208,9 +208,9 @@ pub(crate) fn test_state() -> AppState {
     }
 
     let effects_list =
-        crate::http::api::effects::build_effects_list(&idgd_catalog);
+        crate::index::effects_list::build_effects_list(&idgd_catalog);
     let effects_body = Arc::new(
-        crate::http::api::effects::serialize_effects_list(&effects_list).unwrap(),
+        crate::index::effects_list::serialize_effects_list(&effects_list).unwrap(),
     );
     let set_bitmaps = build_set_bitmaps(&catalog);
     let name_search_index = build_name_search_index(&catalog);

@@ -61,7 +61,7 @@ fn make_set_index(root: &Path, set: &str, families: &[(&str, &str, u32)], idgd_b
     write_json(&set_dir.join("catalog.json"), catalog);
 
     let manifest = json!({
-      "version": 1,
+      "version": index_core::schema::UNIQUE_INDEX_VERSION,
       "set": set,
       "root": format!("fixture:{set}"),
       "built_at_secs": 0,

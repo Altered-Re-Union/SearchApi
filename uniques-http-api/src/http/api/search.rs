@@ -21,7 +21,7 @@ use roaring::RoaringBitmap;
 use serde::Serialize;
 
 use crate::config::CardsSettings;
-use crate::http::api::cards::models::{AbilityFilters, CardV2, CardsSort, SortDir, SortField};
+use crate::index::query::models::{AbilityFilters, CardV2, CardsSort, SortDir, SortField};
 use crate::http::api::cards::parse::{
     get_first, parse_artists, parse_collection, parse_collector_numbers, parse_cost_predicate,
     parse_cost_relation, parse_debug_bga_trigram, parse_effect_mode, parse_effect_slots_with_max,

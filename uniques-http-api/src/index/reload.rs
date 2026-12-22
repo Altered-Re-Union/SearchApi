@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::config::Settings;
-use crate::http::state::AppState;
+use crate::index::AppState;
 use tokio::time::MissedTickBehavior;
 
 pub use disk::DiskIndexSource;

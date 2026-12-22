@@ -23,7 +23,7 @@ fn build_fixture() -> PathBuf {
 
     fs::write(
         dir.join("manifest.json"),
-        r#"{"version":1,"set":"TEST","kind":"test","built_at_secs":0,"card_count":4,"id_gd_count":6,"total_bit_span":4,"family_count":1}"#,
+        r#"{"version":2,"set":"TEST","kind":"test","built_at_secs":0,"card_count":4,"id_gd_count":6,"total_bit_span":4,"family_count":1}"#,
     )
     .unwrap();
 

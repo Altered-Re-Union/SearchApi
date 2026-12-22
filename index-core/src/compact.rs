@@ -59,7 +59,7 @@ pub fn faction_reference_from_code(code: u8) -> Option<&'static str> {
 /// Extract compact fields from an already-parsed card.
 ///
 /// Returns an error if any effect fragment `idGd` exceeds `u16::MAX` (65535), preventing silent
-/// truncation in the 32-byte compact record format.
+/// truncation in the 36-byte compact record format.
 pub fn compact_fields_from_card(card: &CardJson) -> Result<CompactCardFields> {
     // Faction: mainFaction.reference only (not path faction).
     let faction_code = card

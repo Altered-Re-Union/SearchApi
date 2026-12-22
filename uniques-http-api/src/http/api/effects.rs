@@ -1,6 +1,5 @@
 mod filtered;
 mod handlers;
-pub(crate) mod list;
 mod models;
 
 use axum::extract::DefaultBodyLimit;
@@ -8,8 +7,6 @@ use axum::{routing::get, Router};
 
 use crate::config::CardsSettings;
 use crate::http::ServerState;
-
-pub use list::{build_effects_list, serialize_effects_list};
 
 pub fn router(cards: &CardsSettings) -> Router<ServerState> {
     let filtered_route = Router::new().route(

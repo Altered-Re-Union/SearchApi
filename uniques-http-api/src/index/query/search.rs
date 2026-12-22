@@ -7,7 +7,7 @@ use index_core::set_code::references_for_display_code;
 use roaring::RoaringBitmap;
 
 use crate::collections::{CollectionBitmaps, CollectionStore};
-use crate::http::api::cards::models::{
+use crate::index::query::models::{
     AbilityFilters, CardsRequest, CardsSort, CostPredicate, CostRelation, EffectCombineMode,
     EffectSlotFilter,
 };
