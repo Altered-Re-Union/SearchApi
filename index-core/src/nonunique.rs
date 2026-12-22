@@ -577,25 +577,7 @@ impl NonUniqueIndex {
                 );
                 continue;
             };
-            let parsed_type = EffectElementType::parse(&frag.fragment_type);
-            let element_type = match parsed_type {
-                Some(t) => t.as_str().to_string(),
-                None => {
-                    let trimmed = frag.fragment_type.trim();
-                    if trimmed.is_empty() {
-                        EffectElementType::Output.as_str().to_string()
-                    } else {
-                        trimmed.to_ascii_uppercase()
-                    }
-                }
-            };
-            let mut translations = BTreeMap::new();
-            for locale in LOCALES {
-                let raw = fragment_text_for_locale(frag, locale);
-                if !raw.is_empty() && !crate::effect_text::is_empty_sentinel(raw) {
-                    translations.insert(locale.to_string(), raw.to_string());
-                }
-            }
+            let (element_type, translations) = fragment_element_type_and_translations(frag);
             entries.push(NonUniqueIdGdEntry {
                 id_gd,
                 element_type,
@@ -609,6 +591,63 @@ impl NonUniqueIndex {
         }
         NonUniqueIdGdCatalog { entries }
     }
+}
+
+fn fragment_element_type_and_translations(
+    frag: &EffectFragmentTextRow,
+) -> (String, BTreeMap<String, String>) {
+    let element_type = match EffectElementType::parse(&frag.fragment_type) {
+        Some(t) => t.as_str().to_string(),
+        None => {
+            let trimmed = frag.fragment_type.trim();
+            if trimmed.is_empty() {
+                EffectElementType::Output.as_str().to_string()
+            } else {
+                trimmed.to_ascii_uppercase()
+            }
+        }
+    };
+    let mut translations = BTreeMap::new();
+    for locale in LOCALES {
+        let raw = fragment_text_for_locale(frag, locale);
+        if !raw.is_empty() && !crate::effect_text::is_empty_sentinel(raw) {
+            translations.insert(locale.to_string(), raw.to_string());
+        }
+    }
+    (element_type, translations)
+}
+
+/// Build the complete `EffectFragments.csv` text overlay (`idgd_texts.json`), including
+/// Unique-only fragment IDs so fast non-unique reloads patch Unique effect texts in memory.
+fn build_idgd_texts_overlay(
+    fragments: &BTreeMap<i64, EffectFragmentTextRow>,
+) -> crate::overlay::IdGdTextsOverlay {
+    let mut entries = Vec::with_capacity(fragments.len());
+    for (&raw_id, frag) in fragments {
+        if raw_id <= 0 {
+            continue;
+        }
+        let Ok(id_gd) = u32::try_from(raw_id) else {
+            continue;
+        };
+        let (element_type, raw_translations) = fragment_element_type_and_translations(frag);
+        let translations = raw_translations
+            .into_iter()
+            .map(|(locale, text)| {
+                let entry = crate::card::LocaleText {
+                    locale: locale.clone(),
+                    text,
+                };
+                (locale, entry)
+            })
+            .collect();
+        entries.push(crate::overlay::IdGdTextEntry {
+            id_gd,
+            element_type,
+            translations,
+        });
+    }
+    crate::overlay::IdGdTextsOverlay { entries }
 }
 
 fn clear_roar_files(dir: &Path) -> Result<()> {
@@ -1592,6 +1631,20 @@ pub fn build_nonunique_index(
         .save(&set_out.join("families.json"))?;
     crate::artist_credits::write_artist_credits(cardsdata_root, &set_out)?;
 
+    // Lightweight overlays consumed by `uniques-http-api` so Unique cards pick up edited
+    // effect texts and renamed sets on fast non-unique hot-reloads without rebuilding ALL_SETS.
+    let idgd_texts = build_idgd_texts_overlay(&refs.effect_texts);
+    let idgd_texts_path = set_out.join(crate::overlay::IDGD_TEXTS_FILE);
+    fs::write(&idgd_texts_path, serde_json::to_string(&idgd_texts)?)
+        .with_context(|| format!("write {}", idgd_texts_path.display()))?;
+
+    let sets_overlay = crate::overlay::SetsOverlay {
+        sets: refs.sets.clone(),
+    };
+    let sets_path = set_out.join(crate::overlay::SETS_OVERLAY_FILE);
+    fs::write(&sets_path, serde_json::to_string(&sets_overlay)?)
+        .with_context(|| format!("write {}", sets_path.display()))?;
+
     Ok(NonUniqueBuildSummary {
         output_dir: nonunique_out,
         cards_indexed: catalog.total_cards(),
@@ -1754,6 +1807,27 @@ mod tests {
                 .and_then(|m| m.get("en_US"))
                 .map(String::as_str),
             Some("Human")
+        );
+
+        // Fast metadata overlays: idgd_texts.json (including all EffectFragments rows) and sets.json.
+        let idgd_texts_raw =
+            fs::read_to_string(out_dir.join("CORE").join(crate::overlay::IDGD_TEXTS_FILE))
+                .unwrap();
+        let idgd_texts: crate::overlay::IdGdTextsOverlay =
+            serde_json::from_str(&idgd_texts_raw).unwrap();
+        assert!(idgd_texts.entries.iter().any(|e| {
+            e.id_gd == 102
+                && e.translations
+                    .get("fr_FR")
+                    .is_some_and(|t| t.text.contains("Texte soutien"))
+        }));
+        let sets_raw =
+            fs::read_to_string(out_dir.join("CORE").join(crate::overlay::SETS_OVERLAY_FILE))
+                .unwrap();
+        let sets_overlay: crate::overlay::SetsOverlay = serde_json::from_str(&sets_raw).unwrap();
+        assert_eq!(
+            sets_overlay.sets.get("CORE").map(String::as_str),
+            Some("Beyond the Gates")
         );
 
         // SA-016: duplicate or blank set codes are rejected cleanly.

@@ -158,7 +158,8 @@ mod tests {
             total_bit_span: 1,
         };
         let mut index = UniquesIndex::minimal_for_test(catalog, 1);
-        index.present_cards = RoaringBitmap::from_iter([0]);
+        std::sync::Arc::get_mut(&mut index.core).unwrap().present_cards =
+            RoaringBitmap::from_iter([0]);
 
         let mut nu_cat = index_core::nonunique::NonUniqueCatalogBuilder::new();
         nu_cat.push("ALT_CORE_B_AX_01_C".to_string());

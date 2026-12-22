@@ -280,7 +280,7 @@ impl UnifiedEffectIndex {
             None => (Arc::clone(unique.effects_body()), empty_nu_body()),
         };
 
-        let unique_ver = unique.manifest.built_at_secs;
+        let unique_ver = unique.manifest().built_at_secs;
         let nu_ver = nonunique.map_or(0, |nu| nu.built_at_secs);
         let effective_ver = unique_ver.max(nu_ver);
         let effects_etag = compute_effects_etag("all", effective_ver, &effects_body);

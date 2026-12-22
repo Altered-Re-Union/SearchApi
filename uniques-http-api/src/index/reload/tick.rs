@@ -46,7 +46,11 @@ pub(super) async fn reload_tick_locked(
     let (snapshot, base_secs, applied_nu_version) = tokio::task::spawn_blocking(move || {
         let mut bundle = source.load_bundle_with_sidecar(sidecar.as_ref())?;
         let embedded_nu_version = bundle.nonunique.as_ref().map_or(0, |nu| nu.built_at_secs);
-        let base_secs = bundle.index.manifest.built_at_secs.max(embedded_nu_version);
+        let base_secs = bundle
+            .index
+            .manifest()
+            .built_at_secs
+            .max(embedded_nu_version);
         let mut applied_nu_version = embedded_nu_version;
 
         if let Some(nu_src) = nu_source_for_load {
@@ -60,6 +64,7 @@ pub(super) async fn reload_tick_locked(
                     if overlay.artist_credits.is_some() {
                         bundle.artist_credits = overlay.artist_credits;
                     }
+                    bundle.overlays.merge_from(overlay.overlays);
                 }
                 Ok(None) => {}
                 Err(err) => {
@@ -158,6 +163,7 @@ mod tests {
                 nonunique: None,
                 families: BTreeMap::new(),
                 artist_credits: None,
+                overlays: crate::index::loader::MetadataOverlays::default(),
             })
         }
     }

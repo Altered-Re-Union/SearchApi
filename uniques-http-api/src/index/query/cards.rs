@@ -2532,7 +2532,8 @@ mod tests {
             }],
         };
         index.idgd_by_id = HashMap::from([(214, 0)]);
-        index.id_gd_aliases = IdGdAliasMap::from_catalog(&index.idgd_catalog);
+        let core = std::sync::Arc::get_mut(&mut index.core).unwrap();
+        core.id_gd_aliases = IdGdAliasMap::from_catalog(&index.idgd_catalog);
         // Unremapped compact record stores collapsed alias ID 95 -> canonical 214.
         let fields = CompactCardFields {
             faction_code: 1,
@@ -2544,8 +2545,8 @@ mod tests {
             main_effect: [[0, 0, 95], [0, 0, 0], [0, 0, 0], [0, 0, 0]],
             echo_effect: [0, 0, 95],
         };
-        index.cards = encode_record(&fields).to_vec();
-        index.present_cards.insert(0);
+        core.cards = encode_record(&fields).to_vec();
+        core.present_cards.insert(0);
 
         let card = card_v2_from_index(&index, 0, false).unwrap();
         assert_eq!(card.main_effect.get("en_US").map(String::as_str), Some("Draw a card."));

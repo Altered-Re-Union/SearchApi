@@ -113,7 +113,7 @@ Both unique and non-unique prints decompose abilities into shared positive `idGd
 
 All runtime state in `uniques-http-api` sits behind an `Arc<QuerySnapshot>` inside `AppState` (`RwLock<Arc<QuerySnapshot>>`):
 
-- **`QuerySnapshot::assemble`** (`uniques-http-api/src/index/snapshot.rs`) is the single seam executed on both initial startup and background index hot-reload. It takes a raw `LoadedIndexBundle` and binds `artist_credits`, `families` onto `NonUniqueQueryIndex`, `keywords_i18n` onto `UniquesIndex` (`bind_effect_text_keywords`), `FormatIndex`, `UnifiedEffectIndex`, `subtype_names`, and `CollectionStore` before publishing—making partially-bound snapshots unrepresentable.
+- **`QuerySnapshot::assemble`** (`uniques-http-api/src/index/snapshot.rs`) is the single seam executed on both initial startup and background index hot-reload. It takes a raw `LoadedIndexBundle` and binds `artist_credits`, `families` onto `NonUniqueQueryIndex`, metadata overlays (effect texts, keywords, family names/subtypes, sets, artists, and Unique status flags) onto a zero-copy `Arc<UniquesCore>`-backed `UniquesIndex` (`apply_metadata_overlay`), `FormatIndex`, `UnifiedEffectIndex`, `subtype_names`, and `CollectionStore` before publishing—making partially-bound snapshots unrepresentable.
 - **Race-free hot-reload**: `AppState::commit_assembled_if_newer` swaps the active `Arc<QuerySnapshot>` only when effective `built_at_secs` (`max(unique, nonunique)`) strictly advances, and `AppState::swap_formats_if_same_index` verifies `Arc::ptr_eq` on both `index` and `nonunique` so a concurrent `[formats]` hot-reload never overwrites a freshly reloaded index snapshot.
 
 ---

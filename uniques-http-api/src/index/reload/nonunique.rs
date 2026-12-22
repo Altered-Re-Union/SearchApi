@@ -29,8 +29,8 @@ use crate::index::loader::sidecar::{
     BlockingHttpClient, IndexVersionSidecar,
 };
 use crate::index::loader::{
-    load_artist_credits_file, load_family_catalog, load_nonunique_index, NonUniqueQueryIndex,
-    TarZstIndexStorage,
+    load_artist_credits_file, load_family_catalog, load_nonunique_index, MetadataOverlays,
+    NonUniqueQueryIndex, TarZstIndexStorage,
 };
 
 pub const NONUNIQUE_VERSION_OBJECT: &str = "nonunique_version.json";
@@ -350,6 +350,7 @@ pub(crate) struct LoadedNonUniqueOverlay {
     pub nonunique: NonUniqueQueryIndex,
     pub families: BTreeMap<i64, FamilyCatalogEntry>,
     pub artist_credits: Option<ArtistCreditsFile>,
+    pub overlays: MetadataOverlays,
 }
 
 #[derive(Clone)]
@@ -555,11 +556,13 @@ fn overlay_from_storage(version: u64, storage: &TarZstIndexStorage) -> Result<Lo
         .context("nonunique archive does not contain nonunique/ index files")?;
     let families = load_family_catalog(storage)?;
     let artist_credits = load_artist_credits_file(storage)?;
+    let overlays = MetadataOverlays::load_from(storage)?;
     Ok(LoadedNonUniqueOverlay {
         version,
         nonunique,
         families,
         artist_credits,
+        overlays,
     })
 }
 
@@ -605,15 +608,7 @@ pub(crate) async fn reload_nonunique_inner(
         source.label()
     );
 
-    let result = state
-        .commit_nonunique_if_newer(
-            overlay.version,
-            overlay.nonunique,
-            (!overlay.families.is_empty()).then_some(overlay.families),
-            overlay.artist_credits,
-            settings,
-        )
-        .await?;
+    let result = state.commit_nonunique_if_newer(overlay, settings).await?;
 
     if let Some((old_v, new_v)) = result {
         tracing::info!(
@@ -624,8 +619,9 @@ pub(crate) async fn reload_nonunique_inner(
     Ok(result)
 }
 
-/// Check `source` for a newer `nonunique_version.json` and atomically hot-swap the non-unique
-/// index (plus families & artist credits) into `state` without touching the uniques index.
+/// Check `source` for a newer `nonunique_version.json` and atomically apply the non-unique index
+/// plus lightweight metadata overlays (`families`, `artist_credits`, `idgd_texts`, `sets`,
+/// `unique_overlay`) without rebuilding [`crate::index::UniquesCore`].
 pub async fn reload_nonunique_once(
     state: &Arc<AppState>,
     settings: &Arc<Settings>,
@@ -827,6 +823,169 @@ mod tests {
             manifest_hits.load(Ordering::SeqCst) >= 1,
             "load_format_index_from_http should have fetched formats manifest"
         );
+
+        server_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_nonunique_reload_applies_unique_metadata_overlay_zero_copy() {
+        use crate::http::ServerState;
+        use crate::index::UniquesIndex;
+        use index_core::card::LocaleText;
+        use index_core::catalog::{Catalog, FamilyEntry, FamilySet};
+        use index_core::idgd_catalog::{IdGdCatalog, IdGdCatalogEntry};
+        use roaring::RoaringBitmap;
+
+        let mut compressed = Vec::new();
+        {
+            let enc = zstd::stream::Encoder::new(&mut compressed, 1).unwrap();
+            let mut tar = tar::Builder::new(enc);
+            let idgd_texts = serde_json::json!({
+                "entries": [{
+                    "id_gd": 10,
+                    "element_type": "OUTPUT",
+                    "translations": {
+                        "en_US": { "locale": "en_US", "text": "Updated overlay text." }
+                    }
+                }]
+            });
+            let sets_overlay = serde_json::json!({
+                "sets": { "CORE": "Beyond the Gates" }
+            });
+            let unique_overlay = serde_json::json!({
+                "banned_entries": ["AX_01"],
+                "suspended_entries": [],
+                "errated_refs": ["ALT_CORE_B_AX_01_U_1"],
+                "family_artists": { "42": "Overlay Artist" }
+            });
+            let families = serde_json::json!({
+                "families": [{
+                    "id": 42,
+                    "name": { "en_US": "Overlay Name" },
+                    "card_type": "CHARACTER",
+                    "subtypes": []
+                }]
+            });
+            let manifest = r#"{"version":1,"set":"TEST","built_at_secs":30,"card_count":0,"source_sets":[]}"#;
+            let entries: Vec<(&str, Vec<u8>)> = vec![
+                ("nonunique/manifest.json", manifest.as_bytes().to_vec()),
+                ("nonunique/catalog.json", br#"{"set":"TEST","references":[]}"#.to_vec()),
+                ("nonunique/prints.json", b"[]".to_vec()),
+                ("nonunique/cards.bin", b"".to_vec()),
+                ("families.json", serde_json::to_vec(&families).unwrap()),
+                ("idgd_texts.json", serde_json::to_vec(&idgd_texts).unwrap()),
+                ("sets.json", serde_json::to_vec(&sets_overlay).unwrap()),
+                ("unique_overlay.json", serde_json::to_vec(&unique_overlay).unwrap()),
+            ];
+            for (name, payload) in entries {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(payload.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                tar.append_data(&mut header, name, payload.as_slice()).unwrap();
+            }
+            let enc = tar.into_inner().unwrap();
+            enc.finish().unwrap();
+        }
+        let archive = Arc::new(compressed);
+        let app = axum::Router::new()
+            .route(
+                "/search/nonunique_version.json",
+                axum::routing::get(|| async {
+                    r#"{"version":5,"archive_object":"nonunique.tar.zst"}"#
+                }),
+            )
+            .route(
+                "/search/nonunique.tar.zst",
+                axum::routing::get({
+                    let archive = Arc::clone(&archive);
+                    move || {
+                        let archive = Arc::clone(&archive);
+                        async move { (*archive).clone() }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let catalog = Catalog {
+            set: "ALL_SETS".to_string(),
+            faction_order: vec!["AX".to_string()],
+            families: vec![FamilyEntry {
+                start_bit: 0,
+                faction: "AX".to_string(),
+                family_number: "01".to_string(),
+                family_id: "AX_01".to_string(),
+                source_set: Some("CORE".to_string()),
+                max_unique_id: 2,
+                card_count: 1,
+                first_reference: "ALT_CORE_B_AX_01_U_1".to_string(),
+                name: BTreeMap::from([("en_US".to_string(), "Original Name".to_string())]),
+                artist: "Original Artist".to_string(),
+                card_sub_types: vec![],
+                set: FamilySet {
+                    reference: "CORE".to_string(),
+                    name: "CORE".to_string(),
+                    code: Some("BTG".to_string()),
+                },
+                card_family_id: Some(42),
+                collector_family_number: Some("001".to_string()),
+            }],
+            total_bit_span: 2,
+        };
+        let mut index = UniquesIndex::minimal_for_test(catalog, 10);
+        index.idgd_catalog = IdGdCatalog {
+            set: "ALL_SETS".to_string(),
+            entries: vec![IdGdCatalogEntry {
+                id_gd: 10,
+                card_count: 1,
+                bitmap_bytes: 1,
+                bitmap_file: "10.roar".to_string(),
+                element_type: "OUTPUT".to_string(),
+                translations: BTreeMap::from([(
+                    "en_US".to_string(),
+                    LocaleText {
+                        locale: "en_US".to_string(),
+                        text: "Original text.".to_string(),
+                    },
+                )]),
+                m1: None,
+                m2: None,
+                m3: None,
+                m4: None,
+                ec: None,
+                is_main: true,
+                is_echo: false,
+                duplicated_id_gd: vec![],
+            }],
+        };
+        index.idgd_by_id = std::collections::HashMap::from([(10, 0)]);
+        Arc::get_mut(&mut index.core).unwrap().present_cards = RoaringBitmap::from_iter([0]);
+
+        let server = ServerState::for_test(AppState::new_with_index(index));
+        let before = server.app.snapshot().unwrap();
+        let source = NonUniqueOverlaySource::Http(HttpNonUniqueSource::new(format!(
+            "http://{addr}/search"
+        )));
+
+        let result = reload_nonunique_inner(&server.app, &server.settings, &source)
+            .await
+            .unwrap();
+        assert_eq!(result, Some((0, 5)));
+        let after = server.app.snapshot().unwrap();
+        assert!(Arc::ptr_eq(&before.index.core, &after.index.core));
+        assert_eq!(
+            after.index.idgd_entry(10).unwrap().translations["en_US"].text,
+            "Updated overlay text."
+        );
+        assert_eq!(after.index.catalog.families[0].name["en_US"], "Overlay Name");
+        assert_eq!(after.index.catalog.families[0].artist, "Overlay Artist");
+        assert_eq!(after.index.catalog.families[0].set.name, "Beyond the Gates");
+        assert_eq!(*after.index.banned(), RoaringBitmap::from_iter([0]));
+        assert_eq!(*after.index.errated(), RoaringBitmap::from_iter([0]));
 
         server_task.abort();
     }

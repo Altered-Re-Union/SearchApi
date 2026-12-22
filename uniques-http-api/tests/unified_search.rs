@@ -190,6 +190,10 @@ SABOTAGE,Sabotage,Sabotez,,,\n",
         &idx_dir,
     )
     .expect("build_nonunique_index succeeds");
+    // This test fixture intentionally reuses idGd 1/2/3 in the synthetic non-unique CSV with
+    // different texts than the prebuilt FIXTURE_INDEX unique fixture; remove the generated
+    // idgd_texts.json overlay so both fixtures keep their own texts.
+    let _ = fs::remove_file(idx_dir.join(index_core::overlay::IDGD_TEXTS_FILE));
 
     let mut settings = ServerState::for_test(load_index(Path::new(FIXTURE_INDEX)).unwrap())
         .settings

@@ -2,16 +2,16 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
-use index_core::artist_credits::ArtistCreditsFile;
-use index_core::family_catalog::FamilyCatalogEntry;
-
 use crate::collections::CollectionStore;
 use crate::config::{CollectionsSettings, FormatsSourceConfig, Settings};
 use crate::formats::{
     load_format_index_from_source, FormatIndex, FormatsSource, FORMATS_HTTP_TIMEOUT_SECS,
 };
 use crate::index::loader::sidecar::BlockingHttpClient;
-use crate::index::{AnyIndexSource, NonUniqueOverlaySource, NonUniqueQueryIndex, UniquesIndex};
+use crate::index::{
+    AnyIndexSource, LoadedNonUniqueOverlay, NonUniqueOverlaySource, NonUniqueQueryIndex,
+    UniquesIndex,
+};
 
 pub use crate::index::QuerySnapshot;
 
@@ -155,19 +155,23 @@ impl AppState {
         self.full_reload_waiting.store(false, Ordering::Release);
     }
 
-    /// Atomically swap the non-unique index (plus optional families & artist credits) into the
-    /// active snapshot when `version` is strictly newer than the last applied non-unique overlay,
-    /// rebuilding artist credits and format non-unique bitmaps on a blocking thread and outside
-    /// the write lock so concurrent search traffic is never stalled and blocking HTTP clients
-    /// never execute or drop on an async Tokio worker thread.
+    /// Atomically swap the non-unique index plus lightweight metadata overlays (families, artist
+    /// credits, effect texts, set names, and Unique status flags) into the active snapshot when
+    /// `version` is strictly newer than the last applied overlay. Clones only the lightweight
+    /// fields of [`UniquesIndex`] while sharing `Arc<UniquesCore>` (zero copy of `cards.bin` or
+    /// heavy Roaring bitmaps), performing all work on a blocking thread outside the write lock.
     pub(crate) async fn commit_nonunique_if_newer(
         &self,
-        version: u64,
-        mut nonunique: NonUniqueQueryIndex,
-        families: Option<BTreeMap<i64, FamilyCatalogEntry>>,
-        artist_credits: Option<ArtistCreditsFile>,
+        overlay: LoadedNonUniqueOverlay,
         settings: &Settings,
     ) -> anyhow::Result<Option<(u64, u64)>> {
+        let LoadedNonUniqueOverlay {
+            version,
+            mut nonunique,
+            families,
+            artist_credits,
+            overlays,
+        } = overlay;
         if version <= self.nonunique_version.load(Ordering::Acquire) {
             return Ok(None);
         }
@@ -175,10 +179,13 @@ impl AppState {
         let Some(current) = self.snapshot() else {
             return Ok(None);
         };
-        let expected_index = Arc::clone(&current.index);
-        let new_families = match families {
-            Some(map) => Arc::new(map),
-            None => Arc::clone(&current.families),
+        let expected_core = Arc::clone(&current.index.core);
+        let formats_enabled = current.formats_enabled;
+        let collections = current.collections.clone();
+        let new_families = if !families.is_empty() {
+            Arc::new(families)
+        } else {
+            Arc::clone(&current.families)
         };
         let artists_settings = settings.artists.clone();
         let formats_source = settings
@@ -190,7 +197,7 @@ impl AppState {
         let current_formats = Arc::clone(&current.formats);
         let families_for_build = Arc::clone(&new_families);
 
-        let (nonunique, new_formats) = tokio::task::spawn_blocking(move || {
+        let next = tokio::task::spawn_blocking(move || {
             nonunique.bind_families(&families_for_build);
 
             let credits = match artist_credits {
@@ -200,17 +207,36 @@ impl AppState {
                 )?),
                 None => Arc::clone(&current_index.artist_credits),
             };
-            nonunique.artist_credits = credits;
+            nonunique.artist_credits = Arc::clone(&credits);
+
+            // Zero-copy clone: `core: Arc<UniquesCore>` is only refcount-bumped.
+            let mut patched_index = (*current_index).clone();
+            let meta_overlay = crate::index::uniques_index::UniquesMetadataOverlay::from_loaded(
+                Some(&nonunique),
+                families_for_build.as_ref(),
+                &overlays,
+                Some(credits),
+            );
+            if !meta_overlay.is_empty() {
+                patched_index.apply_metadata_overlay(meta_overlay)?;
+            }
 
             let new_formats = match formats_source.as_ref() {
                 Some(source) => Arc::new(load_format_index_from_source(
-                    &current_index,
+                    &patched_index,
                     Some(&nonunique),
                     source,
                 )),
                 None => current_formats,
             };
-            anyhow::Ok((nonunique, new_formats))
+            anyhow::Ok(Arc::new(QuerySnapshot::from_parts(
+                Arc::new(patched_index),
+                Some(Arc::new(nonunique)),
+                new_families,
+                new_formats,
+                formats_enabled,
+                collections,
+            )))
         })
         .await??;
 
@@ -219,18 +245,10 @@ impl AppState {
             return Ok(None);
         };
         let old_version = self.nonunique_version.load(Ordering::Acquire);
-        if version <= old_version || !Arc::ptr_eq(&active.index, &expected_index) {
+        if version <= old_version || !Arc::ptr_eq(&active.index.core, &expected_core) {
             return Ok(None);
         }
 
-        let next = Arc::new(QuerySnapshot::from_parts(
-            Arc::clone(&active.index),
-            Some(Arc::new(nonunique)),
-            new_families,
-            new_formats,
-            active.formats_enabled,
-            active.collections.clone(),
-        ));
         *guard = Some(next);
         self.nonunique_version.store(version, Ordering::Release);
         Ok(Some((old_version, version)))

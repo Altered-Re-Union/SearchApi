@@ -126,13 +126,20 @@ impl QuerySnapshot {
             mut index,
             mut nonunique,
             families,
+            overlays,
             ..
         } = bundle;
+        let overlay = crate::index::uniques_index::UniquesMetadataOverlay::from_loaded(
+            nonunique.as_ref(),
+            &families,
+            &overlays,
+            None,
+        );
+        if !overlay.is_empty() {
+            index.apply_metadata_overlay(overlay)?;
+        }
         if let Some(ref mut nu) = nonunique {
             nu.bind_families(&families);
-            if !nu.keywords_i18n.is_empty() {
-                index.bind_effect_text_keywords(&nu.keywords_i18n);
-            }
         }
         let formats_enabled = formats_settings.is_some_and(|f| f.is_enabled());
         let formats = match formats_settings.filter(|f| f.is_enabled()) {
@@ -186,7 +193,7 @@ impl QuerySnapshot {
     /// non-unique-only rebuilds trigger and commit hot-reloads cleanly.
     pub fn effective_built_at_secs(&self) -> u64 {
         self.index
-            .manifest
+            .manifest()
             .built_at_secs
             .max(self.nonunique.as_deref().map_or(0, |nu| nu.built_at_secs))
     }
@@ -561,7 +568,8 @@ mod tests {
         };
         let mut index = UniquesIndex::minimal_for_test(catalog, 1);
         // Populated bits: CORE uid 1 (bit 0), CORE uid 4 (bit 3), COREKS uid 2 (bit 11), COREKS uid 3 (bit 12)
-        index.present_cards = RoaringBitmap::from_iter([0, 3, 11, 12]);
+        Arc::get_mut(&mut index.core).unwrap().present_cards =
+            RoaringBitmap::from_iter([0, 3, 11, 12]);
         let snapshot = QuerySnapshot::from_parts(
             Arc::new(index),
             None,

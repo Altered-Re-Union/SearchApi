@@ -1080,32 +1080,34 @@ pub fn load_uniques_index_from(storage: &impl IndexStorage) -> Result<UniquesInd
         .collect();
 
     Ok(UniquesIndex {
-        index_dir,
+        core: Arc::new(crate::index::uniques_index::UniquesCore {
+            index_dir,
+            manifest,
+            stats_summary,
+            factions_summary,
+            cards,
+            present_cards,
+            id_gd_whole,
+            id_gd_per_line,
+            id_gd_aliases,
+            stats,
+            factions,
+            set_bitmaps,
+            cost_relations,
+            no_effect_bitmap,
+            family_span_groups,
+            family_lookup_index,
+            collector_number_lookup_index,
+        }),
         catalog,
-        manifest,
         idgd_catalog,
         idgd_by_id,
-        id_gd_aliases,
-        stats_summary,
-        factions_summary,
-        cards,
-        id_gd_whole,
-        id_gd_per_line,
-        stats,
-        factions,
-        set_bitmaps,
-        cost_relations,
         subtype_bitmaps,
-        no_effect_bitmap,
         banned,
         errated,
         suspended,
         name_search_index,
-        family_lookup_index,
-        family_span_groups,
         family_sort_index,
-        collector_number_lookup_index,
-        present_cards,
         effects_body,
         effect_keys_by_locale,
         effect_expanded_by_id_locale,
@@ -1126,13 +1128,65 @@ pub fn load_family_catalog(
     Ok(catalog.families.into_iter().map(|f| (f.id, f)).collect())
 }
 
+/// `Ok(None)` when this storage root has no `file`.
+fn load_optional_json<T: serde::de::DeserializeOwned>(
+    storage: &impl IndexStorage,
+    file: &str,
+) -> Result<Option<T>> {
+    if !storage.has_file(file) {
+        return Ok(None);
+    }
+    read_json(storage, file).map(Some)
+}
+
 /// `Ok(None)` when this storage root has no `artist_credits.json` (index built before it existed,
 /// or not from CardsData).
 pub fn load_artist_credits_file(storage: &impl IndexStorage) -> Result<Option<ArtistCreditsFile>> {
-    if !storage.has_file(ARTIST_CREDITS_FILE) {
-        return Ok(None);
+    load_optional_json(storage, ARTIST_CREDITS_FILE)
+}
+
+/// Optional lightweight metadata overlays loaded alongside an index or non-unique overlay archive.
+#[derive(Debug, Default)]
+pub struct MetadataOverlays {
+    pub idgd_texts: Option<index_core::overlay::IdGdTextsOverlay>,
+    pub sets: Option<index_core::overlay::SetsOverlay>,
+    pub unique_overlay: Option<index_core::overlay::UniqueOverlayMetadata>,
+}
+
+impl MetadataOverlays {
+    pub fn load_from(storage: &impl IndexStorage) -> Result<Self> {
+        Ok(Self {
+            idgd_texts: load_optional_json(storage, index_core::overlay::IDGD_TEXTS_FILE)?,
+            sets: load_optional_json(storage, index_core::overlay::SETS_OVERLAY_FILE)?,
+            unique_overlay: load_optional_json(storage, index_core::overlay::UNIQUE_OVERLAY_FILE)?,
+        })
     }
-    read_json(storage, ARTIST_CREDITS_FILE).map(Some)
+
+    pub fn fill_missing_from(&mut self, storage: &impl IndexStorage) -> Result<()> {
+        if self.idgd_texts.is_none() {
+            self.idgd_texts = load_optional_json(storage, index_core::overlay::IDGD_TEXTS_FILE)?;
+        }
+        if self.sets.is_none() {
+            self.sets = load_optional_json(storage, index_core::overlay::SETS_OVERLAY_FILE)?;
+        }
+        if self.unique_overlay.is_none() {
+            self.unique_overlay =
+                load_optional_json(storage, index_core::overlay::UNIQUE_OVERLAY_FILE)?;
+        }
+        Ok(())
+    }
+
+    pub fn merge_from(&mut self, other: Self) {
+        if other.idgd_texts.is_some() {
+            self.idgd_texts = other.idgd_texts;
+        }
+        if other.sets.is_some() {
+            self.sets = other.sets;
+        }
+        if other.unique_overlay.is_some() {
+            self.unique_overlay = other.unique_overlay;
+        }
+    }
 }
 
 /// Artist credit -> searchable names for a freshly loaded index: built from
@@ -1188,13 +1242,14 @@ pub fn bind_artist_credits(
 }
 
 /// Full loaded index bundle: unique index + optional non-unique index + shared family catalog +
-/// optional artist credit mapping.
+/// optional artist credit mapping + optional lightweight metadata overlays.
 pub struct LoadedIndexBundle {
     pub index: UniquesIndex,
     pub nonunique: Option<NonUniqueQueryIndex>,
     pub families: BTreeMap<i64, index_core::family_catalog::FamilyCatalogEntry>,
     /// `artist_credits.json`, `None` when the index has none (see [`resolve_artist_credits`]).
     pub artist_credits: Option<ArtistCreditsFile>,
+    pub overlays: MetadataOverlays,
 }
 
 impl LoadedIndexBundle {
@@ -1207,24 +1262,27 @@ impl LoadedIndexBundle {
     }
 }
 
-/// Load unique index, optional `nonunique/`, optional `families.json` and optional
-/// `artist_credits.json` from any [`IndexStorage`].
+/// Load unique index, optional `nonunique/`, optional `families.json`, optional
+/// `artist_credits.json`, and optional metadata overlays from any [`IndexStorage`].
 pub fn load_bundle_from_storage(storage: &impl IndexStorage) -> Result<LoadedIndexBundle> {
     let index = load_uniques_index_from(storage)?;
     let nonunique = load_nonunique_index(storage)?;
     let families = load_family_catalog(storage)?;
     let artist_credits = load_artist_credits_file(storage)?;
+    let overlays = MetadataOverlays::load_from(storage)?;
     Ok(LoadedIndexBundle {
         index,
         nonunique,
         families,
         artist_credits,
+        overlays,
     })
 }
 
 /// Load a full bundle from a local directory or `.tar.zst` archive, falling back to sibling
-/// files next to a `.tar.zst` archive for optional `nonunique/`, `families.json`, and
-/// `artist_credits.json`. Shared by startup (`load_app_state`) and hot-reload (`DiskIndexSource`).
+/// files next to a `.tar.zst` archive for optional `nonunique/`, `families.json`,
+/// `artist_credits.json`, and metadata overlays. Shared by startup (`load_app_state`) and
+/// hot-reload (`DiskIndexSource`).
 pub fn load_bundle_from_local_path(index_path: &Path) -> Result<LoadedIndexBundle> {
     let storage = open_index_storage(index_path)?;
     let mut bundle = load_bundle_from_storage(&storage)?;
@@ -1240,6 +1298,7 @@ pub fn load_bundle_from_local_path(index_path: &Path) -> Result<LoadedIndexBundl
                 if bundle.artist_credits.is_none() {
                     bundle.artist_credits = load_artist_credits_file(&disk_storage)?;
                 }
+                bundle.overlays.fill_missing_from(&disk_storage)?;
             }
     Ok(bundle)
 }

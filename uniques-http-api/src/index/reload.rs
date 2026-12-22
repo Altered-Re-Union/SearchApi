@@ -26,7 +26,7 @@ pub use http::HttpIndexSource;
 pub use nonunique::{
     reload_nonunique_once, spawn_nonunique_hot_reload, HttpNonUniqueSource, NonUniqueOverlaySource,
 };
-pub(crate) use nonunique::spawn_nonunique_hot_reload_task;
+pub(crate) use nonunique::{spawn_nonunique_hot_reload_task, LoadedNonUniqueOverlay};
 #[cfg(feature = "gcs")]
 pub use remote::RemoteIndexSource;
 pub use source::IndexSource;

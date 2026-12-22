@@ -361,7 +361,9 @@ mod tests {
             total_bit_span: 8,
         };
         let mut idx = UniquesIndex::minimal_for_test(catalog, 0);
-        idx.present_cards = RoaringBitmap::from_iter(0..idx.catalog.total_bit_span);
+        let span = idx.catalog.total_bit_span;
+        std::sync::Arc::get_mut(&mut idx.core).unwrap().present_cards =
+            RoaringBitmap::from_iter(0..span);
         idx
     }
 

@@ -132,7 +132,7 @@ pub struct CardEffectElement {
     pub translations: Option<BTreeMap<String, LocaleText>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LocaleText {
     pub locale: String,
     pub text: String,

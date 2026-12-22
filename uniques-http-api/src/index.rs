@@ -21,7 +21,10 @@ pub use reload::{
     reload_full_once, reload_nonunique_once, spawn_hot_reload, spawn_nonunique_hot_reload,
     AnyIndexSource, DiskIndexSource, HttpIndexSource, HttpNonUniqueSource, NonUniqueOverlaySource,
 };
-pub(crate) use reload::{reload_full_locked, spawn_hot_reload_task, spawn_nonunique_hot_reload_task};
+pub(crate) use reload::{
+    reload_full_locked, spawn_hot_reload_task, spawn_nonunique_hot_reload_task,
+    LoadedNonUniqueOverlay,
+};
 pub use query::{KindFilter, QueryError};
 pub use snapshot::{CardLookupError, CardSearchFilter, CardSearchResult, QuerySnapshot};
 pub use unified_effects::UnifiedEffectIndex;
