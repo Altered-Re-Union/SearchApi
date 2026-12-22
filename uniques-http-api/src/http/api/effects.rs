@@ -8,8 +8,6 @@ use axum::{routing::get, Router};
 use crate::config::CardsSettings;
 use crate::http::ServerState;
 
-pub use crate::index::effects_list::{build_effects_list, serialize_effects_list};
-
 pub fn router(cards: &CardsSettings) -> Router<ServerState> {
     let filtered_route = Router::new().route(
         "/api/v2/effects/filtered",

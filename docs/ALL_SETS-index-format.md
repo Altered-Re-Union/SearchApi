@@ -62,6 +62,7 @@ ALL_SETS/
     <id_gd>_m1.roar
     <id_gd>_m2.roar
     <id_gd>_m3.roar
+    <id_gd>_m4.roar
     <id_gd>_ec.roar
   stats_summary.json
   stats/
