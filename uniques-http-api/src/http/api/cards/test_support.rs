@@ -12,7 +12,7 @@ use index_core::stat_index::StatField;
 use roaring::RoaringBitmap;
 
 use crate::http::state::AppState;
-use crate::index::UniquesIndex;
+use crate::index::uniques_index::{UniquesCore, UniquesIndex};
 use crate::index::loader::{
     build_collector_number_lookup_index, build_cost_relation_bitmaps, build_family_lookup_index,
     build_family_span_groups, build_name_search_index, build_no_effect_bitmap, build_set_bitmaps,
@@ -257,42 +257,44 @@ pub(crate) fn test_state() -> AppState {
         .collect();
 
     let index = UniquesIndex {
-        index_dir: "C:\\tmp\\index".into(),
+        core: Arc::new(UniquesCore {
+            index_dir: "C:\\tmp\\index".into(),
+            manifest,
+            id_gd_aliases,
+            stats_summary,
+            factions_summary,
+            cards,
+            id_gd_whole: BTreeMap::new(),
+            id_gd_per_line,
+            stats,
+            factions: {
+                let mut factions = BTreeMap::<Faction, RoaringBitmap>::new();
+                factions.insert(Faction::Ax, RoaringBitmap::from_iter([2, 5]));
+                factions.insert(Faction::Br, RoaringBitmap::from_iter([7]));
+                factions
+            },
+            set_bitmaps,
+            cost_relations,
+            no_effect_bitmap,
+            family_lookup_index,
+            family_span_groups,
+            collector_number_lookup_index,
+            present_cards,
+        }),
         catalog,
-        manifest,
         idgd_catalog,
         idgd_by_id,
-        id_gd_aliases,
         effects_body,
         effect_keys_by_locale: std::collections::BTreeMap::new(),
         effect_expanded_by_id_locale: std::collections::BTreeMap::new(),
         keyword_bitmaps: BTreeMap::new(),
         artist_credits: Default::default(),
-        stats_summary,
-        factions_summary,
-        cards,
-        id_gd_whole: BTreeMap::new(),
-        id_gd_per_line,
-        stats,
-        factions: {
-            let mut factions = BTreeMap::<Faction, RoaringBitmap>::new();
-            factions.insert(Faction::Ax, RoaringBitmap::from_iter([2, 5]));
-            factions.insert(Faction::Br, RoaringBitmap::from_iter([7]));
-            factions
-        },
-        set_bitmaps,
-        cost_relations,
         subtype_bitmaps,
-        no_effect_bitmap,
         banned: RoaringBitmap::new(),
         errated: RoaringBitmap::new(),
         suspended: RoaringBitmap::new(),
         name_search_index,
-        family_lookup_index,
-        family_span_groups,
         family_sort_index,
-        collector_number_lookup_index,
-        present_cards,
     };
 
     AppState::new_with_index(index)
@@ -364,53 +366,55 @@ pub(crate) fn test_state_with_sets() -> AppState {
     assert!(set_bitmaps.core_and_coreks.is_some());
 
     let index = UniquesIndex {
-        index_dir: "C:\\tmp\\index".into(),
+        core: Arc::new(UniquesCore {
+            index_dir: "C:\\tmp\\index".into(),
+            manifest,
+            id_gd_aliases: IdGdAliasMap::default(),
+            stats_summary: StatsSummary {
+                version: 1,
+                set: "ALL_SETS".to_string(),
+                total_cards_indexed: 15,
+                fields: vec![],
+            },
+            factions_summary: FactionsSummary {
+                version: 1,
+                set: "ALL_SETS".to_string(),
+                total_cards_indexed: 15,
+                source: "test".to_string(),
+                factions: vec![],
+                unknown_count: 0,
+                bitmap_dir: "factions".to_string(),
+            },
+            cards: vec![0u8; 15 * RECORD_SIZE],
+            id_gd_whole: BTreeMap::new(),
+            id_gd_per_line: BTreeMap::new(),
+            stats: BTreeMap::new(),
+            factions: BTreeMap::new(),
+            set_bitmaps,
+            cost_relations: Default::default(),
+            no_effect_bitmap,
+            family_lookup_index,
+            family_span_groups,
+            collector_number_lookup_index,
+            present_cards,
+        }),
         catalog,
-        manifest,
         idgd_catalog: IdGdCatalog {
             set: "ALL_SETS".to_string(),
             entries: vec![],
         },
         idgd_by_id: Default::default(),
-        id_gd_aliases: IdGdAliasMap::default(),
         effects_body: Arc::new(Bytes::from_static(b"{}")),
         effect_keys_by_locale: std::collections::BTreeMap::new(),
         effect_expanded_by_id_locale: std::collections::BTreeMap::new(),
         keyword_bitmaps: BTreeMap::new(),
         artist_credits: Default::default(),
-        stats_summary: StatsSummary {
-            version: 1,
-            set: "ALL_SETS".to_string(),
-            total_cards_indexed: 15,
-            fields: vec![],
-        },
-        factions_summary: FactionsSummary {
-            version: 1,
-            set: "ALL_SETS".to_string(),
-            total_cards_indexed: 15,
-            source: "test".to_string(),
-            factions: vec![],
-            unknown_count: 0,
-            bitmap_dir: "factions".to_string(),
-        },
-        cards: vec![0u8; 15 * RECORD_SIZE],
-        id_gd_whole: BTreeMap::new(),
-        id_gd_per_line: BTreeMap::new(),
-        stats: BTreeMap::new(),
-        factions: BTreeMap::new(),
-        set_bitmaps,
-        cost_relations: Default::default(),
         subtype_bitmaps,
-        no_effect_bitmap,
         banned: RoaringBitmap::new(),
         errated: RoaringBitmap::new(),
         suspended: RoaringBitmap::new(),
         name_search_index,
-        family_lookup_index,
-        family_span_groups,
         family_sort_index,
-        collector_number_lookup_index,
-        present_cards,
     };
 
     AppState::new_with_index(index)

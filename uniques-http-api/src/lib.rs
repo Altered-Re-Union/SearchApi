@@ -15,6 +15,7 @@ pub use formats::{load_format_index, spawn_formats_hot_reload, FormatIndex, Form
 pub use http::{app, AppState, QuerySnapshot, ServerState};
 pub use index::{
     load_app_state, load_app_state_from_http, load_app_state_from_object_store, load_index,
-    load_index_from_http, load_index_from_object_store, spawn_hot_reload, AnyIndexSource,
-    DiskIndexSource, HttpIndexClient, HttpIndexSource, ObjectStoreIndexClient, RemoteIndexSource,
+    load_index_from_http, load_index_from_object_store, refresh_overlay, spawn_hot_reload,
+    AnyIndexSource, DiskIndexSource, HttpIndexClient, HttpIndexSource, ObjectStoreIndexClient,
+    OverlaySource, RemoteIndexSource,
 };

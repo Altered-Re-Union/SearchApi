@@ -92,6 +92,35 @@ impl FormatIndex {
         }
     }
 
+    /// The same formats for another non-unique index over the same Unique cards. The prints that
+    /// `from` did not have are in no list, and the formats are due for a reload.
+    fn carried_over(
+        &self,
+        from: Option<&NonUniqueQueryIndex>,
+        to: &NonUniqueQueryIndex,
+    ) -> FormatIndex {
+        let remap = |prints: &mut RoaringBitmap| {
+            *prints = prints
+                .iter()
+                .filter_map(|print| to.resolve_reference(from?.reference_for(print)?))
+                .collect();
+        };
+        let mut formats = self.clone();
+        for loaded in formats.by_id.values_mut() {
+            if let FormatLoadStatus::Ready {
+                nonunique_bitmap,
+                nonunique_excluded,
+                ..
+            } = &mut loaded.status
+            {
+                remap(nonunique_bitmap);
+                remap(nonunique_excluded);
+            }
+        }
+        formats.manifest_versions.clear();
+        formats
+    }
+
     pub fn get(&self, id: &str) -> Option<&LoadedFormat> {
         self.by_id.get(id)
     }
@@ -241,6 +270,28 @@ pub fn load_format_index(
         tracing::warn!("formats: no format loaded: {e}");
         FormatIndex::empty()
     })
+}
+
+/// Load every format for a new non-unique index over the same Unique cards. A format that cannot be
+/// loaded keeps the content it has in `previous`.
+pub(crate) fn rebuild_format_index(
+    index: &UniquesIndex,
+    nonunique: &NonUniqueQueryIndex,
+    settings: &FormatsSettings,
+    previous: &FormatIndex,
+    previous_nonunique: Option<&NonUniqueQueryIndex>,
+) -> FormatIndex {
+    let previous = previous.carried_over(previous_nonunique, nonunique);
+    match try_load_format_index(index, Some(nonunique), settings) {
+        Ok(mut formats) => {
+            formats.keep_last_good(&previous);
+            formats
+        }
+        Err(e) => {
+            tracing::warn!("formats: keeping the formats already loaded: {e}");
+            previous
+        }
+    }
 }
 
 /// Same as [`load_format_index`], but reports an unreadable manifest or deck rules file so that a
@@ -576,7 +627,8 @@ mod tests {
             total_bit_span: 2,
         };
         let mut idx = UniquesIndex::minimal_for_test(catalog, 0);
-        idx.present_cards = RoaringBitmap::from_iter(0..idx.catalog.total_bit_span);
+        let span = idx.catalog.total_bit_span;
+        idx.core_mut().present_cards = RoaringBitmap::from_iter(0..span);
         idx
     }
 

@@ -122,6 +122,8 @@ pub struct IndexSettings {
     pub object_store: ObjectStoreSettings,
     #[serde(default)]
     pub http: HttpIndexSettings,
+    #[serde(default)]
+    pub overlay: OverlaySettings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -138,6 +140,10 @@ pub struct ReloadSettings {
     pub enabled: bool,
     #[serde(default)]
     pub interval_secs: Option<u64>,
+    /// Shared secret expected in the `X-Api-Key` header of `POST /internal/reload`, which checks
+    /// the published versions at once. Empty: the route answers 404.
+    #[serde(default)]
+    pub api_key: String,
 }
 
 impl ReloadSettings {
@@ -184,6 +190,15 @@ impl HttpIndexSettings {
         let dir = self.cache_dir.trim();
         (!dir.is_empty()).then(|| PathBuf::from(dir))
     }
+}
+
+/// `[index.overlay]`: non-unique index and card metadata published between two full indexes.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct OverlaySettings {
+    /// URL of `nonunique.tar.zst`, with `nonunique_version.json` next to it. Empty: next to the
+    /// index for `index.source = "http"`, no overlay for the other sources.
+    #[serde(default)]
+    pub url: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -668,6 +683,7 @@ mod tests {
             let reload = ReloadSettings {
                 enabled: true,
                 interval_secs,
+                api_key: String::new(),
             };
             assert!(validate_reload(&reload).is_err());
         }
@@ -678,6 +694,7 @@ mod tests {
         let reload = ReloadSettings {
             enabled: false,
             interval_secs: Some(60),
+            api_key: String::new(),
         };
         assert!(validate_reload(&reload).is_err());
     }
@@ -687,6 +704,7 @@ mod tests {
         let reload = ReloadSettings {
             enabled: true,
             interval_secs: Some(30),
+            api_key: String::new(),
         };
         validate_reload(&reload).unwrap();
         assert_eq!(reload.interval_secs().unwrap(), 30);

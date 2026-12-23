@@ -51,13 +51,14 @@ impl AppState {
         Arc::clone(&self.snapshot().formats)
     }
 
+    /// Version of the full index in service, whatever overlay was applied since.
     pub fn current_built_at_secs(&self) -> u64 {
         self.snapshot().base_version
     }
 
     /// Atomically commit an assembled snapshot under the write lock iff its base version
     /// (`version.json.version`, or effective `built_at_secs` for local sources) is strictly newer
-    /// than the currently active snapshot.
+    /// than the active one. Returns the old and new versions.
     pub(crate) fn commit_assembled_if_newer(&self, snapshot: QuerySnapshot) -> Option<(u64, u64)> {
         let mut guard = self.query.write().expect("query lock poisoned");
         let old_secs = guard.base_version;
@@ -68,6 +69,19 @@ impl AppState {
         } else {
             None
         }
+    }
+
+    /// Atomically commit a snapshot made by [`QuerySnapshot::with_overlay`] iff it extends the
+    /// active full index with a newer overlay. Returns the old and new overlay versions.
+    pub(crate) fn commit_overlay_if_newer(&self, snapshot: QuerySnapshot) -> Option<(u64, u64)> {
+        let mut guard = self.query.write().expect("query lock poisoned");
+        let old = guard.overlay_version;
+        let new = snapshot.overlay_version;
+        if new <= old || !Arc::ptr_eq(&guard.index.core, &snapshot.index.core) {
+            return None;
+        }
+        *guard = Arc::new(snapshot);
+        Some((old, new))
     }
 
     /// Atomically swap `formats` under the write lock iff the active `index` and `nonunique`

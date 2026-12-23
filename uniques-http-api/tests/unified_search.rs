@@ -988,10 +988,7 @@ ALIZE,Trial by Frost,L'Epreuve du Givre,,,\n",
         reload_interval_secs: 0,
     });
     let app_state = load_app_state(&settings).expect("load unified app_state with formats");
-    let state = ServerState {
-        app: std::sync::Arc::new(app_state),
-        settings: std::sync::Arc::new(settings),
-    };
+    let state = ServerState::new(std::sync::Arc::new(app_state), std::sync::Arc::new(settings));
 
     // 1. /api/v2/effects merges unique (1, 2, 3) and non-unique-only (192, 1001) entries.
     let (status, eff_list) = get_json(&state, "/api/v2/effects").await;
@@ -2133,10 +2130,7 @@ FLEETING,Fleeting,Fugace,,,\n",
         reload_interval_secs: 0,
     });
     let app_state = load_app_state(&settings).unwrap();
-    let server = ServerState {
-        app: std::sync::Arc::new(app_state),
-        settings: std::sync::Arc::new(settings),
-    };
+    let server = ServerState::new(std::sync::Arc::new(app_state), std::sync::Arc::new(settings));
 
     // 1. V-H9: collectorNumber matches -F OOF rare, -H Hero, -T Token, and 5-segment ROC-A-075.
     let (s, b) = get_json(&server, "/api/v2/search?collectorNumber=TBF-045").await;

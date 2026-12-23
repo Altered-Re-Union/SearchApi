@@ -183,6 +183,36 @@ impl HttpArchiveClient {
         })
     }
 
+    /// Load the published archive when its version is above `current`. When the remote cannot serve
+    /// it, load the cached one if that is above `current`.
+    pub(crate) fn load_newer_than<T>(
+        &self,
+        current: u64,
+        load: impl Fn(&TarZstIndexStorage) -> Result<T>,
+    ) -> Result<Option<(u64, T)>> {
+        let published = self.fetch_version().and_then(|sidecar| {
+            sidecar
+                .filter(|s| s.version > current)
+                .map(|s| Ok((s.version, self.load_version(Some(&s), &load)?)))
+                .transpose()
+        });
+        published.or_else(|err| {
+            let cached_version = self
+                .cache_meta()
+                .and_then(|meta| meta.sidecar)
+                .map(|sidecar| sidecar.version)
+                .filter(|&version| version > current);
+            let Some(version) = cached_version else {
+                return Err(err);
+            };
+            let Some(Ok(value)) = self.load_cached(&load) else {
+                return Err(err);
+            };
+            tracing::warn!("using the cached {} archive: {err:#}", self.name);
+            Ok(Some((version, value)))
+        })
+    }
+
     /// Load the archive described by `sidecar`, downloading it unless the cache already has it.
     pub(crate) fn load_version<T>(
         &self,
@@ -678,6 +708,23 @@ mod tests {
 
         publish(&server, 40, "v40");
         assert_eq!(client.load_latest(load).unwrap(), "v40");
+    }
+
+    #[test]
+    fn load_newer_than_ignores_known_versions_even_from_the_cache() {
+        let server = TestServer::start();
+        let dir = tempfile::tempdir().unwrap();
+        let client = client(&server, Some(dir.path()));
+        assert_eq!(client.load_newer_than(0, load).unwrap(), None, "nothing published");
+
+        publish(&server, 10, "v10");
+        assert_eq!(client.load_newer_than(10, load).unwrap(), None);
+        assert_eq!(server.hits("/search/full_index-10.tar.zst"), 0);
+        assert_eq!(client.load_newer_than(9, load).unwrap(), Some((10, "v10".into())));
+
+        server.set_down(true);
+        assert_eq!(client.load_newer_than(9, load).unwrap(), Some((10, "v10".into())));
+        assert!(client.load_newer_than(10, load).is_err());
     }
 
     #[test]

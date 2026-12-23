@@ -19,6 +19,7 @@ use crate::config::{ArtistsSettings, Settings};
 use crate::index::effects_list::{build_effects_list, serialize_effects_list};
 use crate::index::AppState;
 use crate::index::text_search::{search_key, SearchQuery};
+use crate::index::uniques_index::UniquesCore;
 use crate::index::{QuerySnapshot, UniquesIndex};
 
 pub mod archive;
@@ -1100,32 +1101,34 @@ pub fn load_uniques_index_from(storage: &impl IndexStorage) -> Result<UniquesInd
         .collect();
 
     Ok(UniquesIndex {
-        index_dir,
+        core: Arc::new(UniquesCore {
+            index_dir,
+            manifest,
+            id_gd_aliases,
+            stats_summary,
+            factions_summary,
+            cards,
+            id_gd_whole,
+            id_gd_per_line,
+            stats,
+            factions,
+            set_bitmaps,
+            cost_relations,
+            no_effect_bitmap,
+            family_lookup_index,
+            family_span_groups,
+            collector_number_lookup_index,
+            present_cards,
+        }),
         catalog,
-        manifest,
         idgd_catalog,
         idgd_by_id,
-        id_gd_aliases,
-        stats_summary,
-        factions_summary,
-        cards,
-        id_gd_whole,
-        id_gd_per_line,
-        stats,
-        factions,
-        set_bitmaps,
-        cost_relations,
         subtype_bitmaps,
-        no_effect_bitmap,
         banned,
         errated,
         suspended,
         name_search_index,
-        family_lookup_index,
-        family_span_groups,
         family_sort_index,
-        collector_number_lookup_index,
-        present_cards,
         effects_body,
         effect_keys_by_locale,
         effect_expanded_by_id_locale,
@@ -1146,13 +1149,21 @@ pub fn load_family_catalog(
     Ok(catalog.families.into_iter().map(|f| (f.id, f)).collect())
 }
 
+/// `Ok(None)` when this storage root has no `file`.
+pub(crate) fn load_optional_json<T: serde::de::DeserializeOwned>(
+    storage: &impl IndexStorage,
+    file: &str,
+) -> Result<Option<T>> {
+    if !storage.has_file(file) {
+        return Ok(None);
+    }
+    read_json(storage, file).map(Some)
+}
+
 /// `Ok(None)` when this storage root has no `artist_credits.json` (index built before it existed,
 /// or not from CardsData).
 pub fn load_artist_credits_file(storage: &impl IndexStorage) -> Result<Option<ArtistCreditsFile>> {
-    if !storage.has_file(ARTIST_CREDITS_FILE) {
-        return Ok(None);
-    }
-    read_json(storage, ARTIST_CREDITS_FILE).map(Some)
+    load_optional_json(storage, ARTIST_CREDITS_FILE)
 }
 
 /// Artist credit -> searchable names for a freshly loaded index: built from

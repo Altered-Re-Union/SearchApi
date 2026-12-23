@@ -14,6 +14,7 @@ Base routes served by `uniques-http-api`:
 | [`GET /api/v2/effects/filtered`](#get-apiv2effectsfiltered) | Reachable `idGd` autocomplete narrowing for the combobox slot being edited |
 | [`GET /api/v2/artists`](#get-apiv2artists) | Deduplicated searchable artist and studio names |
 | [`GET /healthz`](#get-healthz) | Operational health check |
+| [`POST /internal/reload`](#post-internalreload) | Check for a newly published index now |
 
 ---
 
@@ -509,6 +510,18 @@ Liveness probe (`200 OK`):
 ```json
 { "message": "Hello World" }
 ```
+
+---
+
+## `POST /internal/reload`
+
+Called by CardApi after it published an index or an overlay, so that the server does not wait for its next poll. No body; the `X-Api-Key` header carries `index.reload.api_key`.
+
+| Status | Meaning |
+| --- | --- |
+| `202` | The check will run in the background. The response does not tell whether something new was found or loaded: see the logs. |
+| `401` | Missing or wrong key |
+| `404` | No key is configured: the endpoint is disabled |
 
 ---
 
