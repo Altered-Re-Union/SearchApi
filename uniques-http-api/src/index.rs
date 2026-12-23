@@ -1,5 +1,6 @@
 pub(crate) mod effects_list;
 pub mod loader;
+pub(crate) mod overlay;
 pub(crate) mod query;
 mod reload;
 pub mod snapshot;
@@ -14,7 +15,8 @@ pub use loader::{
     ObjectStoreIndexClient,
 };
 pub use reload::{
-    spawn_hot_reload, AnyIndexSource, DiskIndexSource, HttpIndexSource, RemoteIndexSource,
+    refresh_overlay, spawn_hot_reload, AnyIndexSource, DiskIndexSource, HttpIndexSource,
+    OverlaySource, ReloadCoordinator, RemoteIndexSource,
 };
 pub use query::QueryError;
 pub(crate) use snapshot::CardLookupError;

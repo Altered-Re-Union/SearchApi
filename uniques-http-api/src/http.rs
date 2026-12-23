@@ -26,9 +26,14 @@ pub fn app(server: ServerState) -> Router {
     let collections = server.settings.collections.clone();
     let cards = server.settings.cards.clone();
     let cors = build_cors_layer(&server.settings.http.cors_allowed_origins);
-    Router::new()
-        .merge(admin::router())
+    let public = Router::new()
+        .merge(admin::public_router())
         .merge(api::router(&collections, &cards))
-        .layer(cors)
+        .layer(cors);
+    // Keep `/internal/*` outside `CorsLayer` so browsers never receive CORS headers for internal
+    // admin endpoints.
+    Router::new()
+        .merge(public)
+        .merge(admin::internal_router())
         .with_state(server)
 }

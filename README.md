@@ -92,6 +92,7 @@ Access the demo UI at https://taum.github.io/rust-cards-api/
    - `SERVER__PORT=8234`
    - `INDEX__SOURCE=disk` / `INDEX__PATH=./build/full_index/ALL_SETS`
    - `INDEX__SOURCE=http` / `INDEX__HTTP__URL=https://.../full_index.tar.zst`
+   - `INDEX__RELOAD__ENABLED=true` / `INDEX__RELOAD__INTERVAL_SECS=60` / `INDEX__RELOAD__API_KEY=...`
    - `INDEX__SOURCE=object_store` / `INDEX__OBJECT_STORE__URL=gs://bucket/index`
    - `ARTISTS__CARDSDATA_CSV_DIR=../CardsData/data/csv`
 4. Legacy flat env overrides (`PORT`, `INDEX_PATH`, `INDEX_RELOAD_INTERVAL_SECS`, `FORMATS_PATH`), still accepted for backward compatibility.
@@ -103,6 +104,10 @@ Supported `[index]` sources:
 | `"disk"` / `"archive"` | `index.path` | Supported | Accepts either a `.tar.zst` archive or an unpacked index directory (`ALL_SETS`); when reading a `.tar.zst` file, optional sibling `nonunique/`, `families.json`, and `artist_credits.json` in the parent folder are also picked up if absent from the archive. |
 | `"object_store"` | `index.object_store.url` | Supported | Reads `<prefix>/version.json` + `<prefix>/full_index.tar.zst` via `object_store` with ETag and optional SHA-256 verification. Default builds enable the `"gcp"` feature (**GCS `gs://...`** only); authenticated `s3://...` requires adding `"aws"` in `uniques-http-api/Cargo.toml` (use `"http"` for public HTTPS archive URLs). |
 | `"http"` | `index.http.url` | Supported | Plain unauthenticated HTTP `GET` of a `.tar.zst` archive (no cloud SDK or credentials). Hot reload reads the `version.json` published next to the archive and checks its SHA-256. Set `index.http.cache_dir` to a persistent directory so that a restart reuses an unchanged archive and survives an outage of the remote. |
+
+### Live updates
+
+CardApi publishes a full index from time to time and, in between, a small **overlay** (non-unique cards, texts, names, artists and status flags). With `index.source = "http"` the overlay is looked up next to the full index; other sources need `index.overlay.url`. The server applies both without a restart, at each `index.reload.interval_secs` and when CardApi calls `POST /internal/reload` with the shared `index.reload.api_key`. See [Architecture — live overlay](docs/architecture.md#6-live-overlay-between-two-full-indexes).
 
 See [CLI reference — `uniques-http-api`](docs/cli-reference.md#uniques-http-api) for the full configuration reference (including `[formats]`, `[collections]`, `[cards]`, and `[artists]`).
 

@@ -5,8 +5,10 @@ use anyhow::Result;
 use index_core::family_catalog::FamilyCatalogEntry;
 
 use crate::collections::CollectionStore;
-use crate::config::{ArtistsSettings, CollectionsSettings, FormatsSettings};
-use crate::formats::{load_format_index, FormatIndex};
+use crate::config::{ArtistsSettings, CollectionsSettings, FormatsSettings, Settings};
+use crate::formats::{load_format_index, rebuild_format_index, FormatIndex};
+use crate::index::loader::resolve_artist_credits;
+use crate::index::overlay::IndexOverlay;
 use crate::index::query::models::CardV2;
 use crate::index::{
     card_v2_from_index, enrich_unique_card_v2, nonunique_card_v2, subtype_names_from_index,
@@ -50,6 +52,8 @@ pub struct QuerySnapshot {
     /// sidecar, falling back to `max(unique.built_at_secs, nonunique.built_at_secs)` for local
     /// disk / archive sources.
     pub base_version: u64,
+    /// Version of the last overlay applied, or `base_version` before the first one.
+    pub overlay_version: u64,
 }
 
 impl QuerySnapshot {
@@ -90,6 +94,60 @@ impl QuerySnapshot {
         ))
     }
 
+    /// The same Unique cards with the non-unique index and the metadata of `overlay`.
+    pub(crate) fn with_overlay(
+        &self,
+        version: u64,
+        overlay: IndexOverlay,
+        settings: &Settings,
+    ) -> Result<Self> {
+        let artist_credits = match &overlay.artist_credits {
+            Some(credits) => Arc::new(resolve_artist_credits(Some(credits), &settings.artists)?),
+            None => Arc::clone(&self.index.artist_credits),
+        };
+        let index = self.index.with_overlay(&overlay, Arc::clone(&artist_credits))?;
+        let families = if overlay.families.is_empty() {
+            Arc::clone(&self.families)
+        } else {
+            Arc::new(overlay.families)
+        };
+        let mut nonunique = overlay.nonunique;
+        nonunique.bind_families(&families);
+        nonunique.artist_credits = artist_credits;
+
+        let formats = match settings.formats.as_ref().filter(|f| f.is_enabled()) {
+            Some(formats) => Arc::new(rebuild_format_index(
+                &index,
+                &nonunique,
+                formats,
+                &self.formats,
+                self.nonunique.as_deref(),
+            )),
+            None => Arc::clone(&self.formats),
+        };
+        // Collections hold print positions: they only survive when these did not move.
+        let same_prints = self
+            .nonunique
+            .as_ref()
+            .is_some_and(|nu| nu.catalog.references == nonunique.catalog.references);
+        let collections = if same_prints {
+            self.collections.clone()
+        } else {
+            CollectionStore::new(&settings.collections)
+        };
+
+        let mut next = Self::from_parts_with_version(
+            Arc::new(index),
+            Some(Arc::new(nonunique)),
+            families,
+            formats,
+            collections,
+            Some(self.base_version),
+        );
+        next.overlay_version = version;
+        Ok(next)
+    }
+
     /// Assemble a `QuerySnapshot` from already-bound parts, always deriving `effects` and
     /// `subtype_names` in one place.
     pub(crate) fn from_parts(
@@ -116,13 +174,15 @@ impl QuerySnapshot {
             for (sub_ref, locs) in &nu.subtypes_i18n {
                 let entry = subtype_names.entry(sub_ref.clone()).or_default();
                 for (loc, name) in locs {
-                    entry.entry(loc.clone()).or_insert_with(|| name.clone());
+                    if !name.is_empty() {
+                        entry.insert(loc.clone(), name.clone());
+                    }
                 }
             }
         }
         let subtype_names = Arc::new(subtype_names);
         let manifest_built_at = index
-            .manifest
+            .manifest()
             .built_at_secs
             .max(nonunique.as_deref().map_or(0, |nu| nu.built_at_secs));
         let base_version = published_base_version.unwrap_or(manifest_built_at);
@@ -135,16 +195,8 @@ impl QuerySnapshot {
             effects,
             subtype_names,
             base_version,
+            overlay_version: base_version,
         }
-    }
-
-    /// Effective build timestamp across the unique and optional non-unique indexes so
-    /// non-unique-only rebuilds trigger and commit hot-reloads cleanly.
-    pub fn effective_built_at_secs(&self) -> u64 {
-        self.index
-            .manifest
-            .built_at_secs
-            .max(self.nonunique.as_deref().map_or(0, |nu| nu.built_at_secs))
     }
 
     /// Hydrate one unique `CardV2` by bit index, enriched with unified-search metadata
@@ -357,7 +409,7 @@ mod tests {
         };
         let mut index = UniquesIndex::minimal_for_test(catalog, 1);
         // Populated bits: CORE uid 1 (bit 0), CORE uid 4 (bit 3), COREKS uid 2 (bit 11), COREKS uid 3 (bit 12)
-        index.present_cards = RoaringBitmap::from_iter([0, 3, 11, 12]);
+        index.core_mut().present_cards = RoaringBitmap::from_iter([0, 3, 11, 12]);
         let snapshot = QuerySnapshot::from_parts(
             Arc::new(index),
             None,

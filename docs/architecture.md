@@ -114,7 +114,19 @@ Both unique and non-unique prints decompose abilities into shared positive `idGd
 All runtime state in `uniques-http-api` sits behind an `Arc<QuerySnapshot>` inside `AppState` (`RwLock<Arc<QuerySnapshot>>`):
 
 - **`QuerySnapshot::assemble`** (`uniques-http-api/src/index/snapshot.rs`) is the single seam executed on both initial startup and background index hot-reload. It takes a raw `LoadedIndexBundle` and binds `artist_credits`, `families` onto `NonUniqueQueryIndex`, `keywords_i18n` onto `UniquesIndex` (`bind_effect_text_keywords`), `FormatIndex`, `UnifiedEffectIndex`, `subtype_names`, and `CollectionStore` before publishing—making partially-bound snapshots unrepresentable.
-- **Race-free hot-reload**: `AppState::commit_assembled_if_newer` swaps the active `Arc<QuerySnapshot>` only when effective `built_at_secs` (`max(unique, nonunique)`) strictly advances, and `AppState::swap_formats_if_same_index` verifies `Arc::ptr_eq` on both `index` and `nonunique` so a concurrent `[formats]` hot-reload never overwrites a freshly reloaded index snapshot.
+- **Two versions**: a snapshot keeps the version of its full index (`base_version`, `max(unique, nonunique)` build time) and of the last overlay applied to it (`overlay_version`).
+- **Race-free hot-reload**: one task (`spawn_hot_reload`) replaces the index, so versions are applied one at a time. `AppState::commit_assembled_if_newer` swaps the active `Arc<QuerySnapshot>` only when `base_version` strictly advances, and `AppState::swap_formats_if_same_index` verifies `Arc::ptr_eq` on both `index` and `nonunique` so a concurrent `[formats]` hot-reload never overwrites a freshly reloaded index snapshot.
+
+### 6. Live overlay between two full indexes
+
+Building and loading the 5.4M Unique cards takes minutes; a corrected card text or a new ban must not wait for it. CardApi publishes, next to the full index, a small **overlay archive** ([format](ALL_SETS-index-format.md#live-overlay-archive-nonuniquetarzst)) with the whole non-unique index and the metadata of the Unique cards (effect texts, family names, subtypes and artists, set names, status flags).
+
+- **An overlay is complete, not a delta**: applying the latest one is enough, whatever was applied before. What an archive does not contain keeps its current value.
+- **It never changes which Unique cards exist.** `UniquesIndex` therefore shares its heavy part (`Arc<UniquesCore>`: card records, stats and `idGd` bitmaps) with the previous snapshot; only the metadata is copied. New Unique cards need a full index.
+- **`QuerySnapshot::with_overlay`** is the only way to apply one, at startup, on reload and after a new full index. It rebuilds the format bitmaps, whose non-unique positions may have moved; when the format files cannot be read at that moment, the bitmaps in service are carried over by reference. Named collections survive as long as the non-unique prints did not move.
+- **A new full index is only swapped in with the overlay published since.** If that overlay cannot be read, the active index stays and the next check tries again: cards never go back to an older state.
+
+The reload task checks both versions at each `index.reload.interval_secs`, and at once when CardApi calls `POST /internal/reload` after publishing. The endpoint only wakes the task up and answers `202`; calls received during a check are merged into one more check.
 
 ---
 
@@ -167,8 +179,9 @@ src/
       http_archive.rs       HTTP archive download: streaming, SHA-256 check, local cache (`HttpArchiveClient`)
       http.rs               Full index over HTTP (`HttpIndexClient`)
       nonunique.rs          `NonUniqueQueryIndex` loader, collector lookup, sort indexes
-    uniques_index.rs        `UniquesIndex` in-memory representation, ref/collector resolution, free-text/effect-text bitmaps
-    snapshot.rs             `QuerySnapshot::assemble`, card hydration (`hydrate_unique` / `hydrate_nonunique`), `card_by_reference`, `family_page`
+    uniques_index.rs        `UniquesIndex` in-memory representation (`UniquesCore` shared between snapshots + metadata), ref/collector resolution, free-text/effect-text bitmaps
+    overlay.rs              `IndexOverlay`: overlay archive loading, metadata update of the Unique cards
+    snapshot.rs             `QuerySnapshot::assemble` & `with_overlay`, card hydration (`hydrate_unique` / `hydrate_nonunique`), `card_by_reference`, `family_page`
     unified_effects.rs      `UnifiedEffectIndex`: canonical idGd validation, non-unique per-line matching, `/effects/filtered` reachability
     text_search.rs          Unicode normalization, tokenization, quoted phrases, `{SYMBOL}` tokens (`SearchQuery`)
     query.rs                Query submodule root
@@ -176,9 +189,12 @@ src/
       cards.rs              Unique bitmap intersection, `CardV2` assembly/enrichment, `withFamilies`, sorted/rank-select paging
       search.rs             Dual-branch `search_bitmaps` (`SearchRequest`, branch exclusion rules, keyword/variation/status filters)
       error.rs              `QueryError`
-    reload.rs               Background index hot-reload task
+    reload.rs               Background hot-reload task: full index and overlay, by polling or on request
     reload/
-      disk.rs  http.rs  remote.rs  source.rs  tick.rs
+      source.rs             `IndexSource` trait (`read_version`, `load_bundle`)
+      disk.rs  http.rs  remote.rs
+      overlay.rs            `OverlaySource` (`nonunique_version.json` + `nonunique.tar.zst` over HTTP)
+      tick.rs               One check: load what is newer, swap it in
 
   formats.rs                Tournament format filters root
   formats/
@@ -197,7 +213,7 @@ src/
   http.rs                   Axum router composition + permissive CORS
   http/
     state.rs                `ServerState` & `AppState` (`RwLock<Arc<QuerySnapshot>>`)
-    admin.rs                Operational router (`GET /healthz`)
+    admin.rs                Operational router (`GET /healthz`, `POST /internal/reload`)
     admin/handlers.rs
     api.rs                  Merges v2 API routers
     api/

@@ -9,7 +9,10 @@ use crate::config::FormatsSettings;
 use crate::index::loader::NonUniqueQueryIndex;
 use crate::index::UniquesIndex;
 
-use super::build::{load_single_format, load_single_format_from_text, BuiltFormatBitmaps};
+use super::build::{
+    load_single_format, load_single_format_from_text, rebuild_nonunique_bitmaps,
+    BuiltFormatBitmaps, NonUniqueFormatRules,
+};
 use super::schema::{DeckFormatsFile, FormatsManifestEntry, MANIFEST_FILE, SIBLING_FORMAT_FILES};
 use super::source::{FormatsSource, HttpFormatsSource};
 
@@ -61,6 +64,9 @@ pub struct FormatIndex {
     /// automatic non-unique exclusions, so rule/banlist updates hot-reload even when
     /// `manifest.json` pool versions do not change.
     pub rules_digest: Option<[u8; 32]>,
+    /// Per-format retained non-unique rules so overlay-only reloads can rebuild non-unique bitmaps
+    /// in memory without re-fetching format files or re-resolving Unique allowlists.
+    pub(crate) nonunique_rules: BTreeMap<String, NonUniqueFormatRules>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,8 +94,83 @@ impl FormatIndex {
             {
                 tracing::info!("formats: keeping the last good version of {id:?}");
                 *loaded = good.clone();
+                if let Some(rules) = previous.nonunique_rules.get(id) {
+                    self.nonunique_rules.insert(id.clone(), rules.clone());
+                }
             }
         }
+    }
+
+    /// Rebuild only the non-unique bitmaps for every ready format using its retained
+    /// [`NonUniqueFormatRules`], leaving Unique bitmaps untouched. Returns `None` if no formats
+    /// are loaded, any format is in `Failed` state, or an explicit non-unique ref cannot resolve.
+    fn rebuild_nonunique_only(&self, nonunique: &NonUniqueQueryIndex) -> Option<FormatIndex> {
+        if self.by_id.is_empty() {
+            return None;
+        }
+        let mut by_id = BTreeMap::new();
+        for (id, loaded) in &self.by_id {
+            let FormatLoadStatus::Ready {
+                negated,
+                bitmap,
+                allow_all_nonuniques,
+                ..
+            } = &loaded.status
+            else {
+                return None;
+            };
+            let rules = self.nonunique_rules.get(id)?;
+            let (nonunique_bitmap, nonunique_excluded) =
+                rebuild_nonunique_bitmaps(nonunique, *negated, rules).ok()?;
+            by_id.insert(
+                id.clone(),
+                LoadedFormat {
+                    id: id.clone(),
+                    status: FormatLoadStatus::Ready {
+                        negated: *negated,
+                        bitmap: bitmap.clone(),
+                        nonunique_bitmap,
+                        allow_all_nonuniques: *allow_all_nonuniques,
+                        nonunique_excluded,
+                    },
+                },
+            );
+        }
+        Some(FormatIndex {
+            by_id,
+            manifest_versions: self.manifest_versions.clone(),
+            rules_digest: self.rules_digest,
+            nonunique_rules: self.nonunique_rules.clone(),
+        })
+    }
+
+    /// The same formats for another non-unique index over the same Unique cards. The prints that
+    /// `from` did not have are in no list, and the formats are due for a reload.
+    fn carried_over(
+        &self,
+        from: Option<&NonUniqueQueryIndex>,
+        to: &NonUniqueQueryIndex,
+    ) -> FormatIndex {
+        let remap = |prints: &mut RoaringBitmap| {
+            *prints = prints
+                .iter()
+                .filter_map(|print| to.resolve_reference(from?.reference_for(print)?))
+                .collect();
+        };
+        let mut formats = self.clone();
+        for loaded in formats.by_id.values_mut() {
+            if let FormatLoadStatus::Ready {
+                nonunique_bitmap,
+                nonunique_excluded,
+                ..
+            } = &mut loaded.status
+            {
+                remap(nonunique_bitmap);
+                remap(nonunique_excluded);
+            }
+        }
+        formats.manifest_versions.clear();
+        formats
     }
 
     pub fn get(&self, id: &str) -> Option<&LoadedFormat> {
@@ -241,6 +322,50 @@ pub fn load_format_index(
         tracing::warn!("formats: no format loaded: {e}");
         FormatIndex::empty()
     })
+}
+
+/// Load every format for a new non-unique index over the same Unique cards. When the published
+/// manifest and deck rules have not changed, preserves Unique format bitmaps and rebuilds only the
+/// non-unique bitmaps in memory (avoiding re-fetching format files over HTTP and re-resolving
+/// Unique allowlists). A format that cannot be loaded keeps the content it has in `previous`.
+pub(crate) fn rebuild_format_index(
+    index: &UniquesIndex,
+    nonunique: &NonUniqueQueryIndex,
+    settings: &FormatsSettings,
+    previous: &FormatIndex,
+    previous_nonunique: Option<&NonUniqueQueryIndex>,
+) -> FormatIndex {
+    let source = FormatsSource::from_config(&settings.source);
+    if !previous.by_id.is_empty()
+        && previous
+            .by_id
+            .values()
+            .all(|f| matches!(f.status, FormatLoadStatus::Ready { .. }))
+    {
+        if let Some(key) = read_formats_snapshot_key(&source) {
+            if key.manifest_versions == previous.manifest_versions
+                && key.rules_digest == previous.rules_digest
+            {
+                if let Some(rebuilt) = previous.rebuild_nonunique_only(nonunique) {
+                    tracing::debug!(
+                        "formats: manifest and rules unchanged; rebuilt non-unique bitmaps only"
+                    );
+                    return rebuilt;
+                }
+            }
+        }
+    }
+    let previous = previous.carried_over(previous_nonunique, nonunique);
+    match try_load_format_index(index, Some(nonunique), settings) {
+        Ok(mut formats) => {
+            formats.keep_last_good(&previous);
+            formats
+        }
+        Err(e) => {
+            tracing::warn!("formats: keeping the formats already loaded: {e}");
+            previous
+        }
+    }
 }
 
 /// Same as [`load_format_index`], but reports an unreadable manifest or deck rules file so that a
@@ -483,6 +608,7 @@ fn merge_loaded_results(
 ) -> FormatIndex {
     let mut by_id = BTreeMap::new();
     let mut manifest_versions = BTreeMap::new();
+    let mut nonunique_rules = BTreeMap::new();
 
     for result in results {
         if by_id.contains_key(&result.id) {
@@ -491,6 +617,7 @@ fn merge_loaded_results(
                 result.id
             );
             manifest_versions.remove(&result.id);
+            nonunique_rules.remove(&result.id);
             by_id.insert(
                 result.id.clone(),
                 LoadedFormat {
@@ -504,6 +631,7 @@ fn merge_loaded_results(
         match result.outcome {
             Ok(built) => {
                 manifest_versions.insert(result.id.clone(), result.version);
+                nonunique_rules.insert(result.id.clone(), built.nonunique_rules);
                 by_id.insert(
                     result.id.clone(),
                     LoadedFormat {
@@ -535,6 +663,7 @@ fn merge_loaded_results(
         by_id,
         manifest_versions,
         rules_digest,
+        nonunique_rules,
     }
 }
 
@@ -576,7 +705,8 @@ mod tests {
             total_bit_span: 2,
         };
         let mut idx = UniquesIndex::minimal_for_test(catalog, 0);
-        idx.present_cards = RoaringBitmap::from_iter(0..idx.catalog.total_bit_span);
+        let span = idx.catalog.total_bit_span;
+        idx.core_mut().present_cards = RoaringBitmap::from_iter(0..span);
         idx
     }
 

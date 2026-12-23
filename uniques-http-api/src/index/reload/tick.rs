@@ -1,59 +1,116 @@
+use std::sync::Arc;
+use std::time::Instant;
+
 use crate::config::Settings;
 use crate::index::AppState;
 use crate::index::QuerySnapshot;
 
+use super::overlay::OverlaySource;
 use super::source::IndexSource;
 
-pub(super) async fn reload_tick(
+/// Swap in the published full index when it is newer than the active one, with the overlay
+/// published since.
+pub(super) async fn reload_index(
     state: &AppState,
-    settings: &Settings,
+    settings: &Arc<Settings>,
     source: &(impl IndexSource + 'static),
+    overlay: Option<&OverlaySource>,
 ) -> anyhow::Result<()> {
-    let version_source = source.clone();
-    let token = tokio::task::spawn_blocking(move || version_source.read_version()).await??;
-    let remote_version = token.version();
-    let current = state.current_built_at_secs();
-    if remote_version <= current {
-        return Ok(());
-    }
-
-    tracing::info!(
-        "index hot-reload starting: version {current} -> {remote_version} (loading index...)"
-    );
-    let started = std::time::Instant::now();
-
+    let current_snap = state.snapshot();
+    let current_base = current_snap.base_version;
+    let current_overlay = current_snap.overlay_version;
+    let started = Instant::now();
     let source = source.clone();
-    let formats_settings = settings.formats.clone();
-    let artists_settings = settings.artists.clone();
-    let collections_settings = settings.collections.clone();
+    let overlay = overlay.cloned();
+    let settings = Arc::clone(settings);
     let snapshot = tokio::task::spawn_blocking(move || {
-        let bundle = source.load_bundle(&token)?;
-        QuerySnapshot::assemble(
-            bundle,
-            &artists_settings,
-            formats_settings.as_ref(),
-            &collections_settings,
-        )
+        let token = source.read_version()?;
+        let published = token.version();
+        if published <= current_base {
+            return Ok(None);
+        }
+        tracing::info!("index hot-reload starting: version {current_base} -> {published}");
+        // Before the index, which is much larger: without its overlay, the new index would bring
+        // cards back to an older state, so the active one stays until both can be read.
+        let overlay = match overlay {
+            Some(overlay) => overlay.load_newer_than(published)?,
+            None => None,
+        };
+        let expected_overlay_version = overlay.as_ref().map_or(published, |(v, _)| *v);
+        if expected_overlay_version < current_overlay {
+            tracing::warn!(
+                "index hot-reload deferred: effective overlay version {expected_overlay_version} \
+                 would regress active overlay {current_overlay}"
+            );
+            return Ok(None);
+        }
+        let snapshot = QuerySnapshot::assemble(
+            source.load_bundle(&token)?,
+            &settings.artists,
+            settings.formats.as_ref(),
+            &settings.collections,
+        )?;
+        match overlay {
+            Some((version, overlay)) if version > snapshot.base_version => {
+                snapshot.with_overlay(version, overlay, &settings)
+            }
+            Some((version, _)) => {
+                tracing::info!(
+                    "discarding overlay version {version}: not newer than loaded base version {}",
+                    snapshot.base_version
+                );
+                Ok(snapshot)
+            }
+            None => Ok(snapshot),
+        }
+        .map(Some)
+    })
+    .await??;
+    let Some(snapshot) = snapshot else {
+        return Ok(());
+    };
+
+    let elapsed = started.elapsed().as_secs_f64();
+    let loaded_base = snapshot.base_version;
+    let loaded_overlay = snapshot.overlay_version;
+    match state.commit_assembled_if_newer(snapshot) {
+        Some((old, new)) => {
+            tracing::info!("index hot-reloaded: version {old} -> {new} ({elapsed:.2}s)");
+        }
+        None => {
+            tracing::warn!(
+                "index hot-reload skipped: loaded (base={loaded_base}, overlay={loaded_overlay}) \
+                 does not advance active (base={current_base}, overlay={current_overlay}) ({elapsed:.2}s)"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Apply the published overlay when it is newer than the active one.
+pub(super) async fn reload_overlay(
+    state: &AppState,
+    settings: &Arc<Settings>,
+    source: &OverlaySource,
+) -> anyhow::Result<()> {
+    let started = Instant::now();
+    let current = state.snapshot();
+    let source = source.clone();
+    let settings = Arc::clone(settings);
+    let snapshot = tokio::task::spawn_blocking(move || {
+        source
+            .load_newer_than(current.overlay_version)?
+            .map(|(version, overlay)| current.with_overlay(version, overlay, &settings))
+            .transpose()
     })
     .await??;
 
-    let elapsed = started.elapsed();
-
-    match state.commit_assembled_if_newer(snapshot) {
-        Some((old_secs, new_secs)) => {
-            tracing::info!(
-                "index hot-reloaded: version {old_secs} -> {new_secs} (loaded in {:.2}s)",
-                elapsed.as_secs_f64()
-            );
-        }
-        None => {
-            tracing::info!(
-                "index hot-reload skipped after load: version still {current} (loaded in {:.2}s, another swap won)",
-                elapsed.as_secs_f64()
-            );
-        }
+    if let Some((old, new)) = snapshot.and_then(|s| state.commit_overlay_if_newer(s)) {
+        tracing::info!(
+            "overlay hot-reloaded: version {old} -> {new} ({:.2}s)",
+            started.elapsed().as_secs_f64()
+        );
     }
-
     Ok(())
 }
 
@@ -152,10 +209,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reload_tick_skips_load_when_version_unchanged() {
+    async fn reload_index_skips_load_when_version_unchanged() {
         let server = test_server(10);
         let source = FakeIndexSource::new(10, 10);
-        reload_tick(&server.app, &server.settings, &source)
+        reload_index(&server.app, &server.settings, &source, None)
             .await
             .unwrap();
         assert_eq!(source.load_calls.load(Ordering::SeqCst), 0);
@@ -163,10 +220,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reload_tick_swaps_when_remote_version_is_newer() {
+    async fn reload_index_swaps_when_remote_version_is_newer() {
         let server = test_server(10);
         let source = FakeIndexSource::new(20, 20);
-        reload_tick(&server.app, &server.settings, &source)
+        reload_index(&server.app, &server.settings, &source, None)
             .await
             .unwrap();
         assert_eq!(source.load_calls.load(Ordering::SeqCst), 1);
@@ -174,11 +231,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reload_tick_ignores_stale_bundle_when_loaded_version_is_not_newer() {
+    async fn reload_index_ignores_stale_bundle_when_loaded_version_is_not_newer() {
         let server = test_server(10);
         // Local source claims v20, but the loaded bundle turns out to be v10.
         let source = FakeIndexSource::new(20, 10);
-        reload_tick(&server.app, &server.settings, &source)
+        reload_index(&server.app, &server.settings, &source, None)
             .await
             .unwrap();
         assert_eq!(source.load_calls.load(Ordering::SeqCst), 1);
@@ -186,20 +243,59 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reload_tick_decouples_sidecar_version_from_manifest_built_at_secs() {
+    async fn reload_index_decouples_sidecar_version_from_manifest_built_at_secs() {
         // Sidecar version (105) is strictly greater than manifest.built_at_secs (100).
         // Loading it must record base_version = 105 so subsequent ticks do NOT loop.
         let server = test_server(100);
         let source = FakeIndexSource::with_sidecar(105, 100);
 
-        reload_tick(&server.app, &server.settings, &source)
+        reload_index(&server.app, &server.settings, &source, None)
             .await
             .unwrap();
         assert_eq!(source.load_calls.load(Ordering::SeqCst), 1);
         assert_eq!(server.app.current_built_at_secs(), 105);
 
         // Second tick with the same sidecar version must not reload again.
-        reload_tick(&server.app, &server.settings, &source)
+        reload_index(&server.app, &server.settings, &source, None)
+            .await
+            .unwrap();
+        assert_eq!(source.load_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn reload_index_supports_monotonic_counter_sidecar_versions() {
+        // Manifest built_at_secs is a large Unix timestamp, while version.json uses small
+        // monotonic counters (1 -> 2). Decoupling lets counter 2 supersede counter 1 cleanly.
+        let mut initial = UniquesIndex::minimal_for_test(
+            Catalog {
+                set: "TEST".to_string(),
+                faction_order: vec![],
+                families: vec![],
+                total_bit_span: 0,
+            },
+            1_710_000_000,
+        );
+        initial.core_mut().present_cards = roaring::RoaringBitmap::new();
+        let snap = QuerySnapshot::from_parts_with_version(
+            Arc::new(initial),
+            None,
+            Arc::new(BTreeMap::new()),
+            Arc::new(crate::formats::FormatIndex::empty()),
+            crate::collections::CollectionStore::new(&crate::config::CollectionsSettings::default()),
+            Some(1),
+        );
+        let server = ServerState::for_test(AppState::new(snap));
+        assert_eq!(server.app.current_built_at_secs(), 1);
+
+        let source = FakeIndexSource::with_sidecar(2, 1_710_000_500);
+        reload_index(&server.app, &server.settings, &source, None)
+            .await
+            .unwrap();
+        assert_eq!(source.load_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(server.app.current_built_at_secs(), 2);
+
+        // Next tick with same counter 2 is a no-op.
+        reload_index(&server.app, &server.settings, &source, None)
             .await
             .unwrap();
         assert_eq!(source.load_calls.load(Ordering::SeqCst), 1);

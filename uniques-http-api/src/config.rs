@@ -122,6 +122,8 @@ pub struct IndexSettings {
     pub object_store: ObjectStoreSettings,
     #[serde(default)]
     pub http: HttpIndexSettings,
+    #[serde(default)]
+    pub overlay: OverlaySettings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -133,11 +135,30 @@ pub enum IndexSourceKind {
     Http,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ReloadSettings {
     pub enabled: bool,
     #[serde(default)]
     pub interval_secs: Option<u64>,
+    /// Shared secret expected in the `X-Api-Key` header of `POST /internal/reload`, which checks
+    /// the published versions at once. Empty: the route answers 404.
+    #[serde(default)]
+    pub api_key: String,
+}
+
+impl std::fmt::Debug for ReloadSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = if self.api_key.is_empty() {
+            ""
+        } else {
+            "<redacted>"
+        };
+        f.debug_struct("ReloadSettings")
+            .field("enabled", &self.enabled)
+            .field("interval_secs", &self.interval_secs)
+            .field("api_key", &redacted)
+            .finish()
+    }
 }
 
 impl ReloadSettings {
@@ -184,6 +205,15 @@ impl HttpIndexSettings {
         let dir = self.cache_dir.trim();
         (!dir.is_empty()).then(|| PathBuf::from(dir))
     }
+}
+
+/// `[index.overlay]`: non-unique index and card metadata published between two full indexes.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct OverlaySettings {
+    /// URL of `nonunique.tar.zst`, with `nonunique_version.json` next to it. Empty: next to the
+    /// index for `index.source = "http"`, no overlay for the other sources.
+    #[serde(default)]
+    pub url: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -668,6 +698,7 @@ mod tests {
             let reload = ReloadSettings {
                 enabled: true,
                 interval_secs,
+                api_key: String::new(),
             };
             assert!(validate_reload(&reload).is_err());
         }
@@ -678,6 +709,7 @@ mod tests {
         let reload = ReloadSettings {
             enabled: false,
             interval_secs: Some(60),
+            api_key: String::new(),
         };
         assert!(validate_reload(&reload).is_err());
     }
@@ -687,8 +719,35 @@ mod tests {
         let reload = ReloadSettings {
             enabled: true,
             interval_secs: Some(30),
+            api_key: String::new(),
         };
         validate_reload(&reload).unwrap();
         assert_eq!(reload.interval_secs().unwrap(), 30);
+    }
+
+    #[test]
+    fn reload_settings_debug_redacts_api_key() {
+        let with_key = ReloadSettings {
+            enabled: false,
+            interval_secs: None,
+            api_key: "super-secret-reload-token".to_string(),
+        };
+        let rendered = format!("{with_key:?}");
+        assert!(
+            !rendered.contains("super-secret-reload-token"),
+            "Debug output must never leak api_key: {rendered}"
+        );
+        assert!(rendered.contains("<redacted>"), "got: {rendered}");
+
+        let empty_key = ReloadSettings {
+            enabled: false,
+            interval_secs: None,
+            api_key: String::new(),
+        };
+        let rendered_empty = format!("{empty_key:?}");
+        assert!(
+            !rendered_empty.contains("<redacted>"),
+            "empty api_key should render empty, got: {rendered_empty}"
+        );
     }
 }

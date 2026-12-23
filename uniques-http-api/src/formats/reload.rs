@@ -86,7 +86,7 @@ mod tests {
     use crate::collections::CollectionStore;
     use crate::config::{
         ArtistsSettings, CardsSettings, CollectionsSettings, FormatsSettings, FormatsSourceConfig,
-        HttpIndexSettings, HttpSettings, IndexSettings, IndexSourceKind, ObjectStoreSettings,
+        HttpIndexSettings, HttpSettings, IndexSettings, IndexSourceKind, ObjectStoreSettings, OverlaySettings,
         ReloadSettings, ServerSettings, Settings,
     };
     use crate::formats::load_format_index;
@@ -106,9 +106,11 @@ mod tests {
                 reload: ReloadSettings {
                     enabled: false,
                     interval_secs: None,
+                    api_key: String::new(),
                 },
                 object_store: ObjectStoreSettings::default(),
                 http: HttpIndexSettings::default(),
+                overlay: OverlaySettings::default(),
             },
             formats: Some(FormatsSettings {
                 source: FormatsSourceConfig::Disk {
@@ -149,7 +151,7 @@ mod tests {
             total_bit_span: 1,
         };
         let mut index = UniquesIndex::minimal_for_test(catalog, 1);
-        index.present_cards = RoaringBitmap::from_iter([0]);
+        index.core_mut().present_cards = RoaringBitmap::from_iter([0]);
 
         let mut nu_cat = index_core::nonunique::NonUniqueCatalogBuilder::new();
         nu_cat.push("ALT_CORE_B_AX_01_C".to_string());

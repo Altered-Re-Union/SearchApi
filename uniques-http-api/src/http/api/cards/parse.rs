@@ -1204,6 +1204,7 @@ mod tests {
             )]),
             manifest_versions: BTreeMap::from([(id.to_string(), 1)]),
             rules_digest: None,
+            nonunique_rules: BTreeMap::new(),
         }
     }
 

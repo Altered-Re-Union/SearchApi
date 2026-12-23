@@ -12,6 +12,9 @@ path = "./build/full_index.tar.zst"
 
 [index.reload]
 enabled = false
+# Secret of POST /internal/reload, which checks for a new index at once (env:
+# INDEX__RELOAD__API_KEY). Empty = endpoint disabled.
+api_key = ""
 
 # Or fetch the archive from a plain, unauthenticated URL (no cloud SDK, no credentials -- just a
 # GET). Hot reload needs a version.json next to the archive. cache_dir (optional) keeps the last
@@ -21,6 +24,11 @@ enabled = false
 # [index.http]
 # url = "https://storage.googleapis.com/taum-reunion-public/index/full_index.tar.zst"
 # cache_dir = "/var/cache/uniques-http-api"
+
+# Non-unique cards and card metadata published between two full indexes. By default, looked up next
+# to index.http.url; set it to use an overlay with another index source.
+# [index.overlay]
+# url = "https://storage.googleapis.com/taum-reunion-public/index/nonunique.tar.zst"
 
 [cards]
 # Maximum body size for POST /api/v2/cards, /api/v2/search, and /api/v2/search/facets

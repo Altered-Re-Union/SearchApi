@@ -1335,6 +1335,7 @@ mod tests {
     use crate::index::loader::{SET_CORE, SET_COREKS};
     use crate::index::query::models::EffectCombineMode;
     use std::collections::HashMap;
+    use std::sync::Arc;
     #[test]
     fn empty_name_treated_as_no_filter() {
         let state = test_state();
@@ -2421,7 +2422,7 @@ mod tests {
             } else {
                 let pos = index.idgd_catalog.entries.len();
                 index.idgd_catalog.entries.push(entry);
-                index.idgd_by_id.insert(id_gd, pos);
+                Arc::make_mut(&mut index.idgd_by_id).insert(id_gd, pos);
             }
         }
 
@@ -2532,8 +2533,8 @@ mod tests {
                 duplicated_id_gd: vec![95],
             }],
         };
-        index.idgd_by_id = HashMap::from([(214, 0)]);
-        index.id_gd_aliases = IdGdAliasMap::from_catalog(&index.idgd_catalog);
+        index.idgd_by_id = Arc::new(HashMap::from([(214, 0)]));
+        index.core_mut().id_gd_aliases = IdGdAliasMap::from_catalog(&index.idgd_catalog);
         // Unremapped compact record stores collapsed alias ID 95 -> canonical 214.
         let fields = CompactCardFields {
             faction_code: 1,
@@ -2545,8 +2546,8 @@ mod tests {
             main_effect: [[0, 0, 95], [0, 0, 0], [0, 0, 0], [0, 0, 0]],
             echo_effect: [0, 0, 95],
         };
-        index.cards = encode_record(&fields).to_vec();
-        index.present_cards.insert(0);
+        index.core_mut().cards = encode_record(&fields).to_vec();
+        index.core_mut().present_cards.insert(0);
 
         let card = card_v2_from_index(&index, 0, false).unwrap();
         assert_eq!(card.main_effect.get("en_US").map(String::as_str), Some("Draw a card."));

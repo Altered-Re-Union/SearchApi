@@ -988,10 +988,7 @@ ALIZE,Trial by Frost,L'Epreuve du Givre,,,\n",
         reload_interval_secs: 0,
     });
     let app_state = load_app_state(&settings).expect("load unified app_state with formats");
-    let state = ServerState {
-        app: std::sync::Arc::new(app_state),
-        settings: std::sync::Arc::new(settings),
-    };
+    let state = ServerState::new(std::sync::Arc::new(app_state), std::sync::Arc::new(settings));
 
     // 1. /api/v2/effects merges unique (1, 2, 3) and non-unique-only (192, 1001) entries.
     let (status, eff_list) = get_json(&state, "/api/v2/effects").await;
@@ -1790,13 +1787,13 @@ async fn search_supports_four_line_match_count_subtypes_i18n_debug_flag_and_boun
     .await;
     assert_eq!(status, 400);
 
-    // XRP-006: non-CHARACTER subtype MANEUVER is localized from nonunique/subtypes.json, while
-    // ENGINEER keeps unique catalog's existing label.
+    // Non-CHARACTER subtype MANEUVER is localized from nonunique/subtypes.json, and updated
+    // nonunique/subtypes.json entries (ENGINEER -> "CSV Engineer") override stale Unique labels.
     let subs = body["cards"][0]["cardSubTypes"].as_array().unwrap();
     let maneuver = subs.iter().find(|s| s["reference"] == "MANEUVER").unwrap();
     assert_eq!(maneuver["name"]["en_US"], "Maneuver");
     let engineer = subs.iter().find(|s| s["reference"] == "ENGINEER").unwrap();
-    assert_ne!(engineer["name"]["en_US"], "CSV Engineer");
+    assert_eq!(engineer["name"]["en_US"], "CSV Engineer");
 
     // SA-010: bare `?debug_bga_trigram` attaches trigram on /api/v2/search; `=false` omits it.
     let (status, body) = get_json(&server, "/api/v2/search?kind=unique&debug_bga_trigram").await;
@@ -2133,10 +2130,7 @@ FLEETING,Fleeting,Fugace,,,\n",
         reload_interval_secs: 0,
     });
     let app_state = load_app_state(&settings).unwrap();
-    let server = ServerState {
-        app: std::sync::Arc::new(app_state),
-        settings: std::sync::Arc::new(settings),
-    };
+    let server = ServerState::new(std::sync::Arc::new(app_state), std::sync::Arc::new(settings));
 
     // 1. V-H9: collectorNumber matches -F OOF rare, -H Hero, -T Token, and 5-segment ROC-A-075.
     let (s, b) = get_json(&server, "/api/v2/search?collectorNumber=TBF-045").await;

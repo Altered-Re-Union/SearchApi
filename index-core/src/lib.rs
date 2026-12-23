@@ -19,6 +19,7 @@ pub mod idgd_catalog;
 pub mod idgd_collapse;
 pub mod merge;
 pub mod nonunique;
+pub mod overlay;
 pub mod path;
 pub mod profile;
 pub mod progress;

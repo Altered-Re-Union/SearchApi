@@ -19,45 +19,53 @@ use super::loader::{
     FamilySpanGroup, FactionsSummary, IndexManifest, NameSearchIndex, SetBitmaps, StatsSummary,
 };
 
-/// In-memory representation of a loaded index directory.
-pub struct UniquesIndex {
+/// Card records and bitmaps of a loaded Unique index: hundreds of MB, only replaced by a full
+/// index. [`UniquesIndex`] shares them, so that an overlay copies none of it.
+pub struct UniquesCore {
     pub index_dir: PathBuf,
-    pub catalog: Catalog,
     pub manifest: IndexManifest,
-    pub idgd_catalog: IdGdCatalog,
-    /// O(1) lookup from `id_gd` to entry index in `idgd_catalog.entries` (built once at load).
-    pub idgd_by_id: HashMap<u32, usize>,
-    pub id_gd_aliases: IdGdAliasMap,
     pub stats_summary: StatsSummary,
     pub factions_summary: FactionsSummary,
     pub cards: Vec<u8>,
+    /// Card indices that have a populated record in `cards.bin`, excluding unindexed/gap slots
+    /// inside family spans.
+    pub present_cards: RoaringBitmap,
     /// Whole-card idGd bitmaps: `id_gd/{id}.roar`
     pub id_gd_whole: BTreeMap<u32, RoaringBitmap>,
     /// Per-line idGd bitmaps: `id_gd/{id}_m1.roar`, etc.
     pub id_gd_per_line: BTreeMap<(u32, EffectLine), RoaringBitmap>,
+    pub id_gd_aliases: IdGdAliasMap,
     /// Stat bucket bitmaps keyed by field and value 0..15.
     pub stats: BTreeMap<StatField, [RoaringBitmap; 16]>,
     pub factions: BTreeMap<Faction, RoaringBitmap>,
     pub set_bitmaps: SetBitmaps,
     pub cost_relations: crate::index::loader::CostRelationBitmaps,
+    pub no_effect_bitmap: RoaringBitmap,
+    pub family_span_groups: Vec<FamilySpanGroup>,
+    pub family_lookup_index: FamilyLookupIndex,
+    /// Unique collector-number (`SET-FAMILY` -> spans) lookup index.
+    pub collector_number_lookup_index: CollectorNumberLookupIndex,
+}
+
+/// In-memory representation of a loaded index directory: the shared [`UniquesCore`], and the
+/// metadata an overlay can change (see [`crate::index::overlay`]).
+#[derive(Clone)]
+pub struct UniquesIndex {
+    pub core: Arc<UniquesCore>,
+    pub catalog: Catalog,
+    pub idgd_catalog: IdGdCatalog,
+    /// O(1) lookup from `id_gd` to entry index in `idgd_catalog.entries` (built once at load).
+    pub idgd_by_id: Arc<HashMap<u32, usize>>,
     /// Derived at load time from `catalog.json`'s per-family `card_sub_types` (no separate
     /// bitmap files on disk) — a print can belong to more than one subtype.
     pub subtype_bitmaps: BTreeMap<String, RoaringBitmap>,
-    pub no_effect_bitmap: RoaringBitmap,
     /// `status/{banned,errated,suspended}.roar` — absent (empty) for an index built before this
     /// was added, or for a set with none of a given flag.
     pub banned: RoaringBitmap,
     pub errated: RoaringBitmap,
     pub suspended: RoaringBitmap,
     pub name_search_index: NameSearchIndex,
-    pub family_lookup_index: FamilyLookupIndex,
-    pub family_span_groups: Vec<FamilySpanGroup>,
     pub family_sort_index: FamilySortIndex,
-    /// Unique collector-number (`SET-FAMILY` -> spans) lookup index.
-    pub collector_number_lookup_index: CollectorNumberLookupIndex,
-    /// Card indices that have a populated record in `cards.bin`, excluding unindexed/gap slots
-    /// inside family spans.
-    pub present_cards: RoaringBitmap,
     pub effects_body: Arc<Bytes>,
     /// Precomputed `(id_gd, normalized search keys)` per locale (including localized keyword
     /// expansions when `keywords.json` is bound), used by `bitmap_for_effect_text` & `bitmap_for_free_text`.
@@ -67,6 +75,9 @@ pub struct UniquesIndex {
     /// Precomputed canonical keyword bitmaps (including `"ECHO"` from `EffectLine::Ec`), derived
     /// once at load time via `index_core::effect_text`.
     pub keyword_bitmaps: BTreeMap<String, RoaringBitmap>,
+    /// Last bound localized keyword display map (`nonunique/keywords.json`), kept so an overlay
+    /// that updates effect texts while omitting `keywords.json` preserves keyword expansions.
+    pub keywords_i18n: Arc<BTreeMap<String, BTreeMap<String, String>>>,
     /// Printed artist credit -> searchable names (`artist[]`, `/api/v2/artists`). Empty (each
     /// credit is its own name) until bound by `bind_artist_credits` at load time.
     pub artist_credits: Arc<ArtistCredits>,
@@ -84,7 +95,7 @@ impl UniquesIndex {
     }
 
     pub fn index_dir(&self) -> &PathBuf {
-        &self.index_dir
+        &self.core.index_dir
     }
 
     pub fn catalog(&self) -> &Catalog {
@@ -92,7 +103,7 @@ impl UniquesIndex {
     }
 
     pub fn manifest(&self) -> &IndexManifest {
-        &self.manifest
+        &self.core.manifest
     }
 
     pub fn idgd_catalog(&self) -> &IdGdCatalog {
@@ -106,11 +117,11 @@ impl UniquesIndex {
     }
 
     pub fn id_gd_aliases(&self) -> &IdGdAliasMap {
-        &self.id_gd_aliases
+        &self.core.id_gd_aliases
     }
 
     pub fn resolve_id_gd(&self, id: u32) -> u32 {
-        self.id_gd_aliases.resolve(id)
+        self.core.id_gd_aliases.resolve(id)
     }
 
     /// Rebuild per-locale effect-text search keys with localized keyword display expansions (e.g.
@@ -124,6 +135,7 @@ impl UniquesIndex {
             build_effect_text_search_keys(&self.idgd_catalog, Some(keywords_i18n));
         self.effect_keys_by_locale = by_locale;
         self.effect_expanded_by_id_locale = expanded;
+        self.keywords_i18n = Arc::new(keywords_i18n.clone());
     }
 
     fn effect_keys_bitmap(
@@ -184,7 +196,7 @@ impl UniquesIndex {
         let Some(entries) = self.effect_keys_by_locale.get(locale) else {
             return RoaringBitmap::new();
         };
-        let mut out = Self::effect_keys_bitmap(entries, &self.id_gd_whole, term);
+        let mut out = Self::effect_keys_bitmap(entries, &self.core.id_gd_whole, term);
         if let Some(s) = scope {
             out &= s;
         }
@@ -204,7 +216,7 @@ impl UniquesIndex {
                     let mut left_bmp = RoaringBitmap::new();
                     for (id_gd, text) in expanded_by_id {
                         if !text.is_empty() && text.ends_with(left) {
-                            if let Some(bmp) = self.id_gd_whole.get(id_gd) {
+                            if let Some(bmp) = self.core.id_gd_whole.get(id_gd) {
                                 left_bmp |= bmp;
                             }
                         }
@@ -218,7 +230,7 @@ impl UniquesIndex {
                     let mut right_bmp = RoaringBitmap::new();
                     for (id_gd, text) in expanded_by_id {
                         if !text.is_empty() && Self::fragment_matches_right_boundary(text, right) {
-                            if let Some(bmp) = self.id_gd_whole.get(id_gd) {
+                            if let Some(bmp) = self.core.id_gd_whole.get(id_gd) {
                                 right_bmp |= bmp;
                             }
                         }
@@ -234,7 +246,7 @@ impl UniquesIndex {
                             let mut w_bmp = RoaringBitmap::new();
                             for (id_gd, text) in expanded_by_id {
                                 if text.contains(w) {
-                                    if let Some(bmp) = self.id_gd_whole.get(id_gd) {
+                                    if let Some(bmp) = self.core.id_gd_whole.get(id_gd) {
                                         w_bmp |= bmp;
                                     }
                                 }
@@ -333,7 +345,7 @@ impl UniquesIndex {
             return RoaringBitmap::new();
         }
         let Some(parsed) = crate::index::text_search::SearchQuery::parse(query) else {
-            return scope.cloned().unwrap_or_else(|| self.present_cards.clone());
+            return scope.cloned().unwrap_or_else(|| self.core.present_cards.clone());
         };
         let terms = Self::ordered_terms(parsed.terms());
         let mut out = RoaringBitmap::new();
@@ -375,7 +387,7 @@ impl UniquesIndex {
             out &= s;
         }
         let Some(parsed) = crate::index::text_search::SearchQuery::parse(query) else {
-            return scope.cloned().unwrap_or_else(|| self.present_cards.clone());
+            return scope.cloned().unwrap_or_else(|| self.core.present_cards.clone());
         };
         let terms = Self::ordered_terms(parsed.terms());
         let mut locales: std::collections::BTreeSet<&str> =
@@ -410,43 +422,43 @@ impl UniquesIndex {
     }
 
     pub fn stats_summary(&self) -> &StatsSummary {
-        &self.stats_summary
+        &self.core.stats_summary
     }
 
     pub fn factions_summary(&self) -> &FactionsSummary {
-        &self.factions_summary
+        &self.core.factions_summary
     }
 
     pub fn cards(&self) -> &[u8] {
-        &self.cards
+        &self.core.cards
     }
 
     pub fn present_cards(&self) -> &RoaringBitmap {
-        &self.present_cards
+        &self.core.present_cards
     }
 
     pub fn id_gd_whole(&self) -> &BTreeMap<u32, RoaringBitmap> {
-        &self.id_gd_whole
+        &self.core.id_gd_whole
     }
 
     pub fn id_gd_per_line(&self) -> &BTreeMap<(u32, EffectLine), RoaringBitmap> {
-        &self.id_gd_per_line
+        &self.core.id_gd_per_line
     }
 
     pub fn stats(&self) -> &BTreeMap<StatField, [RoaringBitmap; 16]> {
-        &self.stats
+        &self.core.stats
     }
 
     pub fn factions(&self) -> &BTreeMap<Faction, RoaringBitmap> {
-        &self.factions
+        &self.core.factions
     }
 
     pub fn set_bitmaps(&self) -> &SetBitmaps {
-        &self.set_bitmaps
+        &self.core.set_bitmaps
     }
 
     pub fn cost_relations(&self) -> &crate::index::loader::CostRelationBitmaps {
-        &self.cost_relations
+        &self.core.cost_relations
     }
 
     pub fn subtype_bitmaps(&self) -> &BTreeMap<String, RoaringBitmap> {
@@ -454,7 +466,7 @@ impl UniquesIndex {
     }
 
     pub fn no_effect_bitmap(&self) -> &RoaringBitmap {
-        &self.no_effect_bitmap
+        &self.core.no_effect_bitmap
     }
 
     pub fn banned(&self) -> &RoaringBitmap {
@@ -474,11 +486,11 @@ impl UniquesIndex {
     }
 
     pub fn family_lookup_index(&self) -> &FamilyLookupIndex {
-        &self.family_lookup_index
+        &self.core.family_lookup_index
     }
 
     pub fn family_span_groups(&self) -> &[FamilySpanGroup] {
-        &self.family_span_groups
+        &self.core.family_span_groups
     }
 
     pub fn family_sort_index(&self) -> &FamilySortIndex {
@@ -486,7 +498,7 @@ impl UniquesIndex {
     }
 
     pub fn collector_number_lookup_index(&self) -> &CollectorNumberLookupIndex {
-        &self.collector_number_lookup_index
+        &self.core.collector_number_lookup_index
     }
 
     pub fn effects_body(&self) -> &Arc<Bytes> {
@@ -495,6 +507,12 @@ impl UniquesIndex {
 
     pub fn keyword_bitmaps(&self) -> &BTreeMap<String, RoaringBitmap> {
         &self.keyword_bitmaps
+    }
+
+    /// Fill in the core of an index that no snapshot shares yet.
+    #[cfg(test)]
+    pub(crate) fn core_mut(&mut self) -> &mut UniquesCore {
+        Arc::get_mut(&mut self.core).expect("core already shared")
     }
 
     #[cfg(test)]
@@ -513,67 +531,70 @@ impl UniquesIndex {
         let total_bit_span = catalog.total_bit_span;
         let family_count = catalog.families.len() as u64;
         Self {
-            index_dir: PathBuf::from("/test"),
-            manifest: IndexManifest {
-                version: 1,
-                set: catalog.set.clone(),
-                kind: None,
-                built_at_secs,
-                card_count: total_bit_span,
-                id_gd_count: 0,
-                total_bit_span,
-                family_count,
-            },
-            stats_summary: StatsSummary {
-                version: 1,
-                set: catalog.set.clone(),
-                total_cards_indexed: total_bit_span,
-                fields: vec![],
-            },
-            factions_summary: FactionsSummary {
-                version: 1,
-                set: catalog.set.clone(),
-                total_cards_indexed: total_bit_span,
-                source: String::new(),
-                factions: vec![],
-                unknown_count: 0,
-                bitmap_dir: String::new(),
-            },
+            core: Arc::new(UniquesCore {
+                index_dir: PathBuf::from("/test"),
+                manifest: IndexManifest {
+                    version: 1,
+                    set: catalog.set.clone(),
+                    kind: None,
+                    built_at_secs,
+                    card_count: total_bit_span,
+                    id_gd_count: 0,
+                    total_bit_span,
+                    family_count,
+                },
+                stats_summary: StatsSummary {
+                    version: 1,
+                    set: catalog.set.clone(),
+                    total_cards_indexed: total_bit_span,
+                    fields: vec![],
+                },
+                factions_summary: FactionsSummary {
+                    version: 1,
+                    set: catalog.set.clone(),
+                    total_cards_indexed: total_bit_span,
+                    source: String::new(),
+                    factions: vec![],
+                    unknown_count: 0,
+                    bitmap_dir: String::new(),
+                },
+                id_gd_aliases: IdGdAliasMap::default(),
+                cards: vec![],
+                id_gd_whole: BTreeMap::new(),
+                id_gd_per_line: BTreeMap::new(),
+                stats: BTreeMap::new(),
+                factions: BTreeMap::new(),
+                set_bitmaps,
+                cost_relations: CostRelationBitmaps::default(),
+                no_effect_bitmap: RoaringBitmap::new(),
+                family_lookup_index,
+                family_span_groups,
+                collector_number_lookup_index,
+                present_cards: RoaringBitmap::new(),
+            }),
             idgd_catalog: IdGdCatalog {
                 set: catalog.set.clone(),
                 entries: vec![],
             },
-            idgd_by_id: HashMap::new(),
-            id_gd_aliases: IdGdAliasMap::default(),
+            idgd_by_id: Arc::new(HashMap::new()),
             catalog,
-            cards: vec![],
-            id_gd_whole: BTreeMap::new(),
-            id_gd_per_line: BTreeMap::new(),
-            stats: BTreeMap::new(),
-            factions: BTreeMap::new(),
-            set_bitmaps,
-            cost_relations: CostRelationBitmaps::default(),
             subtype_bitmaps: BTreeMap::new(),
-            no_effect_bitmap: RoaringBitmap::new(),
             banned: RoaringBitmap::new(),
             errated: RoaringBitmap::new(),
             suspended: RoaringBitmap::new(),
             name_search_index,
-            family_lookup_index,
-            family_span_groups,
             family_sort_index,
-            collector_number_lookup_index,
-            present_cards: RoaringBitmap::new(),
             effects_body: Arc::new(Bytes::from_static(b"[]")),
             effect_keys_by_locale: BTreeMap::new(),
             effect_expanded_by_id_locale: BTreeMap::new(),
             keyword_bitmaps: BTreeMap::new(),
+            keywords_i18n: Arc::default(),
             artist_credits: Default::default(),
         }
     }
 
     pub fn card_view(&self, card_index: u32) -> Option<CompactCardView<'_>> {
-        CompactCardView::from_data(&self.cards, card_index)
+        CompactCardView::from_data(&self.core.cards, card_index)
     }
 
     pub fn decode_reference(&self, card_index: u32) -> anyhow::Result<String> {
@@ -585,7 +606,7 @@ impl UniquesIndex {
         let parsed = parse_card_reference(&norm).map_err(|e| CardResolveError::BadRequest {
             message: e.to_string(),
         })?;
-        self.family_lookup_index
+        self.core.family_lookup_index
             .resolve(&parsed)
             .map_err(|e| match e {
                 FamilyResolveError::NotFound => CardResolveError::NotFound {
@@ -595,7 +616,7 @@ impl UniquesIndex {
                     message: format!(
                         "reference {} falls in padding (max UniqueID {})",
                         parsed.reference(),
-                        self.family_lookup_index
+                        self.core.family_lookup_index
                             .max_unique_id(&parsed)
                             .unwrap_or(0)
                     ),
@@ -633,7 +654,7 @@ impl UniquesIndex {
         }
 
         let candidates = self
-            .collector_number_lookup_index
+            .core.collector_number_lookup_index
             .resolve_all_in_faction(set_code, faction.as_deref(), family_collector_number, unique_id)
             .map_err(|e| match e {
                 FamilyResolveError::NotFound => CardResolveError::NotFound {
@@ -646,7 +667,7 @@ impl UniquesIndex {
 
         candidates
             .into_iter()
-            .find(|&idx| self.present_cards.contains(idx))
+            .find(|&idx| self.core.present_cards.contains(idx))
             .ok_or_else(|| CardResolveError::NotFound {
                 message: format!("collector number {s} falls in padding"),
             })
@@ -669,18 +690,18 @@ impl UniquesIndex {
                 if unique_id == 0 {
                     return Vec::new();
                 }
-                self.collector_number_lookup_index
+                self.core.collector_number_lookup_index
                     .resolve_all_in_faction(set_code, faction, family_collector_number, unique_id)
                     .map(|idxs| {
                         idxs.into_iter()
-                            .filter(|&idx| self.present_cards.contains(idx))
+                            .filter(|&idx| self.core.present_cards.contains(idx))
                             .collect()
                     })
                     .unwrap_or_default()
             }
             [set_code, family_collector_number] => {
                 let Some(spans) = self
-                    .collector_number_lookup_index
+                    .core.collector_number_lookup_index
                     .spans(set_code, family_collector_number)
                 else {
                     return Vec::new();
@@ -691,7 +712,7 @@ impl UniquesIndex {
                         continue;
                     }
                     let end = span.start_bit.saturating_add(span.max_unique_id);
-                    out.extend(self.present_cards.range(span.start_bit..end));
+                    out.extend(self.core.present_cards.range(span.start_bit..end));
                 }
                 out
             }
@@ -700,10 +721,10 @@ impl UniquesIndex {
     }
 }
 
-impl Drop for UniquesIndex {
+impl Drop for UniquesCore {
     fn drop(&mut self) {
         tracing::info!(
-            "UniquesIndex deallocated (built_at_secs={}, dir={})",
+            "unique index deallocated (built_at_secs={}, dir={})",
             self.manifest.built_at_secs,
             self.index_dir.display(),
         );
@@ -896,8 +917,8 @@ mod tests {
                 idgd_entry(3, "OUTPUT", "draw a card"),
             ],
         };
-        idx.idgd_by_id = HashMap::from([(1, 0), (2, 1), (3, 2)]);
-        idx.id_gd_whole = BTreeMap::from([
+        idx.idgd_by_id = Arc::new(HashMap::from([(1, 0), (2, 1), (3, 2)]));
+        idx.core_mut().id_gd_whole = BTreeMap::from([
             (1, RoaringBitmap::from_iter([0, 1])),
             (2, RoaringBitmap::from_iter([0, 1])),
             (3, RoaringBitmap::from_iter([0, 1])),
@@ -924,9 +945,9 @@ mod tests {
             main_effect: [[3, 2, 1], [0, 0, 0], [0, 0, 0], [0, 0, 0]],
             echo_effect: [0, 0, 0],
         };
-        idx.cards.extend_from_slice(&encode_record(&f0));
-        idx.cards.extend_from_slice(&encode_record(&f1));
-        idx.present_cards = RoaringBitmap::from_iter([0, 1]);
+        idx.core_mut().cards.extend_from_slice(&encode_record(&f0));
+        idx.core_mut().cards.extend_from_slice(&encode_record(&f1));
+        idx.core_mut().present_cards = RoaringBitmap::from_iter([0, 1]);
 
         let (by_locale, expanded) = build_effect_text_search_keys(&idx.idgd_catalog, None);
         idx.effect_keys_by_locale = by_locale;

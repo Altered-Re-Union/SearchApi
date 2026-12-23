@@ -84,6 +84,8 @@ ALL_SETS/
     <filter-id>.roar
   families.json               # CardsData builds: global CardFamilyId -> {name, card_type, subtypes}
   artist_credits.json         # CardsData builds: printed credit -> searchable artist/studio names
+  idgd_texts.json             # `build-nonunique`: texts of every effect fragment (live overlay)
+  sets.json                   # `build-nonunique`: set reference -> name (live overlay)
   nonunique/                  # Built via `cli-indexer build-nonunique`
     manifest.json
     catalog.json              # { set, references: [print_index -> reference] }
@@ -589,6 +591,22 @@ Maps each printed artist credit (`Artists.csv` `NickName`) to its sorted list of
 
 ---
 
+## Live overlay archive (`nonunique.tar.zst`)
+
+CardApi publishes this archive next to the full index each time card data changes. `uniques-http-api` applies it on top of the full index in service (see [architecture](architecture.md#6-live-overlay-between-two-full-indexes)). Everything but `nonunique/` is optional: what is absent keeps the value of the index in service. Schemas are in `index-core/src/overlay.rs`.
+
+| File | Written by | Content |
+| --- | --- | --- |
+| `nonunique/` | `cli-indexer build-nonunique` | Whole non-unique sub-index (below) |
+| `families.json`, `artist_credits.json` | `cli-indexer build-nonunique` | As above |
+| `idgd_texts.json` | `cli-indexer build-nonunique` | `{ "entries": [{ "id_gd": 191, "element_type": "TRIGGER", "translations": { "en_US": { "locale": "en_US", "text": "..." } } }] }`: every fragment of `EffectFragments.csv`, including those only Unique cards use |
+| `sets.json` | `cli-indexer build-nonunique` | `{ "sets": { "CORE": "Beyond the Gates" } }`: set names in `en_US` |
+| `unique_overlay.json` | CardApi | `banned_entries` and `suspended_entries` (Unique reference, or `AX_01` / `AX_01_U` for every Unique of a family), `errated_refs` (Unique references), `family_artists` (`CardFamilyId` -> printed credit). Each list replaces the current one |
+
+`nonunique_version.json` describes the archive like `version.json` does for the full index (`version`, `archive_object`, `sha256`). Its `version` is greater than that of the full index and of any earlier overlay: the server skips an overlay that is not newer than what it has.
+
+---
+
 ## Non-unique sub-index (`ALL_SETS/nonunique/`)
 
 Defined in `index-core/src/nonunique.rs` and produced by `cli-indexer build-nonunique`. All bitmaps and parallel arrays under `nonunique/` are indexed by `print_index` (`0 <= print_index < card_count`), ordered by `(card_family_id, reference)`.
@@ -726,6 +744,7 @@ All `.roar` files under `nonunique/` are sparse (omitted when empty):
 - `index-core/src/status_index.rs` (`status/{banned,errated,suspended}.roar`)
 - `index-core/src/family_catalog.rs` (`families.json` schema)
 - `index-core/src/artist_credits.rs` (`artist_credits.json` schema)
+- `index-core/src/overlay.rs` (`idgd_texts.json`, `sets.json`, `unique_overlay.json` schemas)
 - `index-core/src/nonunique.rs` (`ALL_SETS/nonunique/` 9-byte `cards.bin`, JSON catalogs, bitmaps, `_index.json`)
 - `index-core/src/merge.rs` (Unique multi-set merge + overlap-group ordering)
 - `index-core/src/query.rs` & `cli-indexer/src/bench_query.rs` (CLI query & benchmark harness)
