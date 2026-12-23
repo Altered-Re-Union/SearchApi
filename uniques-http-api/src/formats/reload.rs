@@ -32,11 +32,14 @@ async fn formats_reload_tick(state: &Arc<AppState>, settings: &Settings) -> anyh
     };
 
     let source = FormatsSource::from_config(&formats_settings.source);
-    let Some(new_key) =
-        tokio::task::spawn_blocking(move || read_formats_snapshot_key(&source)).await?
-    else {
-        return Ok(());
-    };
+    let new_key =
+        match tokio::task::spawn_blocking(move || read_formats_snapshot_key(&source)).await? {
+            Ok(key) => key,
+            Err(error) => {
+                tracing::warn!(%error, "formats hot-reload check failed; keeping the loaded formats");
+                return Ok(());
+            }
+        };
 
     let current = state.snapshot();
     if current.formats.manifest_versions == new_key.manifest_versions

@@ -342,7 +342,7 @@ pub(crate) fn rebuild_format_index(
             .values()
             .all(|f| matches!(f.status, FormatLoadStatus::Ready { .. }))
     {
-        if let Some(key) = read_formats_snapshot_key(&source) {
+        if let Ok(key) = read_formats_snapshot_key(&source) {
             if key.manifest_versions == previous.manifest_versions
                 && key.rules_digest == previous.rules_digest
             {
@@ -458,30 +458,34 @@ fn read_sibling_rules_from_http(
     Ok(None)
 }
 
-pub(crate) fn read_formats_snapshot_key(source: &FormatsSource) -> Option<FormatsSnapshotKey> {
+/// Versions of the format files currently at `source`, to tell whether they need loading again.
+pub(crate) fn read_formats_snapshot_key(
+    source: &FormatsSource,
+) -> Result<FormatsSnapshotKey, String> {
     let (entries, rules_digest) = match source {
         FormatsSource::Disk(disk) => {
             let entries = read_manifest_entries_from_disk(disk.root())?;
-            let sibling = read_sibling_rules_from_disk(disk.root()).ok()?;
+            let sibling = read_sibling_rules_from_disk(disk.root())?;
             (entries, sibling.map(|s| s.digest))
         }
         FormatsSource::Http(http) => {
-            let client = http_client().ok()?;
-            let entries = fetch_manifest(&client, http.manifest_url()).ok()?;
-            let sibling = read_sibling_rules_from_http(&client, http).ok()?;
+            let client = http_client()?;
+            let entries = fetch_manifest(&client, http.manifest_url())?;
+            let sibling = read_sibling_rules_from_http(&client, http)?;
             (entries, sibling.map(|s| s.digest))
         }
     };
-    Some(FormatsSnapshotKey {
+    Ok(FormatsSnapshotKey {
         manifest_versions: entries.into_iter().map(|e| (e.id, e.version)).collect(),
         rules_digest,
     })
 }
 
-fn read_manifest_entries_from_disk(root: &Path) -> Option<Vec<FormatsManifestEntry>> {
+fn read_manifest_entries_from_disk(root: &Path) -> Result<Vec<FormatsManifestEntry>, String> {
     let manifest_path = root.join(MANIFEST_FILE);
-    let text = std::fs::read_to_string(&manifest_path).ok()?;
-    serde_json::from_str(&text).ok()
+    let text = std::fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("read {}: {e}", manifest_path.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", manifest_path.display()))
 }
 
 fn load_format_index_from_root(
