@@ -188,7 +188,7 @@ All `.roar` files are **serialized Roaring bitmaps** (`roaring::RoaringBitmap::s
 - **`source_set`** (`string`, optional): present on merged indexes; omitted on single-set indexes.
 - **`max_unique_id`** (`u32`): bit-span length reserved for this family.
 - **`card_count`** (`u32`): number of actual cards indexed in this span (`<= max_unique_id` when gaps exist).
-- **`first_reference`** (`string`): `ALT_<set>_B_<faction>_<family_number>_U_1`.
+- **`first_reference`** (`string`): `<ALT|FAN>_<set>_B_<faction>_<family_number>_U_1`. Its prefix is the one of every card of the family.
 - **`name`** (`BTreeMap<String, String>`): localized card title by locale (`en_US`, `fr_FR`, `de_DE`, `es_ES`, `it_IT`).
 - **`artist`** (`string`): printed artist credit (`""` if absent).
 - **`card_sub_types`** (`FamilyCardSubType[]`): array of `{ "reference": string, "name": { "<locale>": string } }`.
@@ -204,7 +204,7 @@ To decode a Reference ID from a `card_index`:
 2. Compute `unique_id = card_index - start_bit + 1`.
 3. Error if `unique_id > max_unique_id` (or if the `cards.bin` row is all zeros — padding slot).
 4. Set `set_code = family.source_set.as_deref().unwrap_or(&catalog.set)`.
-5. Format `ALT_{set_code}_B_{faction}_{family_number}_U_{unique_id}`.
+5. Format `{prefix}_{set_code}_B_{faction}_{family_number}_U_{unique_id}`.
 
 ### Rust example: load + decode
 
@@ -280,8 +280,8 @@ fn decode_reference(catalog: &Catalog, card_index: u32) -> anyhow::Result<String
 
     let set_code = family.source_set.as_deref().unwrap_or(&catalog.set);
     Ok(format!(
-        "ALT_{}_B_{}_{}_U_{}",
-        set_code, family.faction, family.family_number, unique_id
+        "{}_{}_B_{}_{}_U_{}",
+        family.reference_prefix(), set_code, family.faction, family.family_number, unique_id
     ))
 }
 ```
@@ -658,6 +658,8 @@ JSON array parallel to `nonunique/catalog.json` (`prints[print_index]`), carryin
     "is_banned": false,
     "is_errated": true,
     "is_suspended": false,
+    "has_community_images": false,
+    "image_version": 0,
     "artist": "Alice Artist",
     "collector_number": "BTG-002-R",
     "card_type": "CHARACTER",
@@ -682,6 +684,7 @@ Notes on `NonUniquePrintMeta`:
 
 - Nullable stats (`main_cost`, `recall_cost`, `forest_power`, `mountain_power`, `ocean_power`) serialize as `null` when the card type does not carry that stat (e.g. Heroes, Landmarks, Tokens), distinguishing `null` from `0`.
 - Optional Hero capacity fields **`permanent`** (`u8`) and **`reserve`** (`u8`) are included when present and omitted (`skip_serializing_if = "Option::is_none"`) otherwise.
+- **`has_community_images`** (`bool`) and **`image_version`** (`u32`) come from the optional `HasCommunityImages` / `ImageVersion` CSV columns; readers default them to `false` / `0` when absent.
 - Optional **`set_code`**, **`collector_number`**, and **`abilities`** (`NonUniqueAbilityLine[]`: `{ is_echo: bool, line: u8, trigger?: u32, condition?: u32, output?: u32 }`) are omitted when empty/`None`.
 
 ### Auxiliary JSON tables under `nonunique/`

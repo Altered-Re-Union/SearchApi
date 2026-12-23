@@ -132,6 +132,8 @@ Each element of `cards[]` flattens an enriched **`CardV2`** object alongside `"k
       "isBanned": false,
       "isErrated": false,
       "isSuspended": false,
+      "hasCommunityImages": false,
+      "imageVersion": 0,
       "legalFormats": ["frontier", "living-legend"],
       "abilities": [
         { "kind": "main", "line": 1, "trigger": { "idGd": 24, "text": { "en_US": "{J}" } }, "condition": null, "output": { "idGd": 108, "text": { "en_US": "..." } } }
@@ -155,6 +157,10 @@ Each element of `cards[]` flattens an enriched **`CardV2`** object alongside `"k
 ```
 
 *(Note: Hero prints carry `null` for `mainCost`/`recallCost`/powers and include `"permanent": 2, "reserve": 2`; `legalFormats` is included whenever `[formats]` is enabled and at least one format loaded cleanly from `manifest.json` — omitted when `[formats]` is disabled or the manifest is empty / failed to load.)*
+
+*(Community images: when `hasCommunityImages` is `true`, the print has renders on the community CDN; `imageVersion` increases at each upload and serves as a cache-busting key. Both come from the `HasCommunityImages` / `ImageVersion` columns of `NonUniquePrints.csv`, default to `false` / `0` when the columns are absent, and are always `false` / `0` on Uniques.)*
+
+*(References start with `ALT_` for official cards and `FAN_` for fan content; every reference filter and lookup accepts both, and the two never match each other.)*
 
 *(Wire convention for `mainEffect` / `echoEffect`: **Unique** cards join multiple ability lines with double spaces `"  "` and keep raw bracketed keyword codes such as `[RESUPPLY]` from `idgd_catalog.json`; **non-Unique** prints join ability lines with newlines `"\n"` and expand `[KEYWORD]` tokens to bracketed localized display text such as `[Fugace]` / `[Fleeting]` via `nonunique/keywords.json` — matching `CardApi` `EffectText.Render` and Angular `card-text.ts` bold rendering — with canonical-base target-locale fallback before `en_US` and suffix/parameter fallback for variants like `[TOUGH_PER_P_1]`. Consumers splitting ability lines across both branches should split on `/\r?\n|  /` and rely on `abilities[]` when structured per-line `idGd`s are needed.)*
 
@@ -357,7 +363,7 @@ Look up a single **non-Unique or Unique** card by its exact `reference` (e.g. `A
 | Status | Meaning |
 | --- | --- |
 | **200** | Enriched `CardV2` JSON object |
-| **400** | Reference is not a known non-Unique print and does not match the Unique `ALT_<SET>_B_<faction>_<family>_U_<uid>` pattern |
+| **400** | Reference is not a known non-Unique print and does not match the Unique `<ALT\|FAN>_<SET>_B_<faction>_<family>_U_<uid>` pattern |
 | **404** | Valid Unique reference shape, but unknown family, `UniqueID` in padding, or unindexed slot |
 
 ---
