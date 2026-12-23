@@ -36,7 +36,12 @@ COPY --from=builder /app/target/release/uniques-http-api /app/uniques-http-api
 # deployment/production.toml is optional (not versioned): the pattern makes COPY accept its absence.
 COPY uniques-http-api/config/default.toml deploymen[t]/production.toml /app/config/
 
-RUN chown -R app:app /app
+# Keep `/app` owned by `root:root` (read/exec for `app`) and expose a dedicated writable cache
+# directory for `INDEX__HTTP__CACHE_DIR`.
+RUN chmod 0755 /app /app/config /app/uniques-http-api \
+  && chmod 0644 /app/config/* \
+  && mkdir -p /var/cache/uniques-http-api \
+  && chown app:app /var/cache/uniques-http-api
 
 USER app
 

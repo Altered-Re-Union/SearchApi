@@ -242,11 +242,11 @@ cargo run -p uniques-http-api --release
 | `index.source` | `INDEX__SOURCE` | `"disk"` | One of `"disk"`, `"archive"`, `"object_store"`, `"http"` |
 | `index.path` | `INDEX__PATH` | `"./build/full_index.tar.zst"` | Local `.tar.zst` archive or unpacked index directory (required for `disk` / `archive`) |
 | `index.object_store.url` | `INDEX__OBJECT_STORE__URL` | `""` | Cloud store prefix URL (`gs://...`) holding `version.json` + `full_index.tar.zst` (required for `object_store`; default builds compile only `object_store`'s `"gcp"` feature — authenticated `s3://...` requires enabling `"aws"` in `uniques-http-api/Cargo.toml`, or use `index.source = "http"` for public HTTPS archives) |
-| `index.http.url` | `INDEX__HTTP__URL` | `""` | Direct unauthenticated URL to a `full_index.tar.zst` archive (required for `http`). When a `version.json` sits next to it, the archive it names (`archive_object`) is fetched instead and checked against its `sha256` |
-| `index.http.cache_dir` | `INDEX__HTTP__CACHE_DIR` | `""` | Directory keeping the last archive that loaded cleanly (about the size of the archive). A restart reuses it when `version.json` did not change, or when the remote does not serve a usable archive. Empty = no cache |
+| `index.http.url` | `INDEX__HTTP__URL` | `""` | Direct unauthenticated URL to a `full_index.tar.zst` archive (required for `http`). When a `version.json` sits next to it, the archive it names (`archive_object`) is fetched instead and checked against its `sha256`; its `version` is tracked independently of `manifest.built_at_secs` |
+| `index.http.cache_dir` | `INDEX__HTTP__CACHE_DIR` | `""` | Directory keeping the last archive that loaded cleanly (about the size of the archive; `/var/cache/uniques-http-api` is pre-created and owned by `app:app` in the Docker image). A restart reuses it when `version.json` did not change, or when the remote does not serve a usable archive. Empty = no cache |
 | `index.reload.enabled` | `INDEX__RELOAD__ENABLED` | `false` | Enable background index hot-reload for every source (`http` needs a `version.json` next to the archive), and of the overlay |
 | `index.reload.interval_secs` | `INDEX__RELOAD__INTERVAL_SECS` | unset | Poll interval in seconds (`> 0`; required when `index.reload.enabled = true`, forbidden when `false`) |
-| `index.reload.api_key` | `INDEX__RELOAD__API_KEY` | `""` | Shared secret of `POST /internal/reload` (`X-Api-Key` header), which checks for a new index and overlay at once. Works with or without `index.reload.enabled`. Empty = endpoint disabled (`404`) |
+| `index.reload.api_key` | `INDEX__RELOAD__API_KEY` | `""` | Shared secret of `POST /internal/reload` (`X-Api-Key` header; redacted in debug logs), which checks for a new index and overlay at once (`202` async by default, or `200`/`504` synchronously with `?wait=true`). Works with or without `index.reload.enabled`. Empty = endpoint disabled (`404`) |
 | `index.overlay.url` | `INDEX__OVERLAY__URL` | `""` | URL of the live overlay `nonunique.tar.zst`, with its `nonunique_version.json` next to it. Empty = next to the full index when `index.source = "http"`, no overlay for the other sources. A missing overlay is not an error |
 | `cards.max_post_payload_bytes` | `CARDS__MAX_POST_PAYLOAD_BYTES` | `0` | Max body size for `POST /api/v2/cards`, `/api/v2/search`, `/api/v2/search/facets` (`0` = Axum's 2 MiB default) |
 | `collections.max_memory_bytes` | `COLLECTIONS__MAX_MEMORY_BYTES` | `32000000` | Max RAM budget (`> 0`) for the `POST /api/v2/collection/{id}` `mini_moka` cache |
@@ -266,7 +266,8 @@ The repository-root [`Dockerfile`](../Dockerfile) builds a multi-stage `debian:b
 - `APP_ENV=production`
 - `CONFIG_DIR=/app/config`
 - `PORT=8080`
-- `/app/config/default.toml` (from `uniques-http-api/config/default.toml`) + `/app/config/production.toml` (from `./deployment/production.toml`, optional)
+- `/app` owned by `root:root` (read/exec for non-root `app` user) with `/app/config/default.toml` (from `uniques-http-api/config/default.toml`) + optional `/app/config/production.toml` (from `./deployment/production.toml`)
+- `/var/cache/uniques-http-api` pre-created and owned by `app:app` for `INDEX__HTTP__CACHE_DIR`
 
 The production image **does not embed the card index** at build time. Supply the index source (`index.source = "object_store"` / `"http"`, or a mounted `"disk"` / `"archive"` path) in `deployment/production.toml` or via `INDEX__*` environment variables on Cloud Run / container startup.
 
