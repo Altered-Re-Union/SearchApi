@@ -27,11 +27,14 @@ pub struct BuiltFormatBitmaps {
 /// Match a non-unique print reference against a format ban/suspension entry using the same rules
 /// as `CardsData/data/formats/formats.json` and `alteredcore-website` `format-rules.ts::listed`:
 ///
-/// - Full `ALT_...` reference: matches exact reference or canonical booster reference
-///   (`ALT_<SET>_B_<FAC>_<NUM>_<RAR>`, so alt-arts/promos of a suspended card are also excluded).
-/// - Family `<FAC>_<NUM>` (e.g. `LY_29`): matches every non-unique rarity/print of that family.
-/// - Family+rarity `<FAC>_<NUM>_<RAR>` (e.g. `AX_17_R1`, `OR_27_R2`, `AX_53_C`; `R` aliases `R1`):
-///   matches every print of that family and normalized rarity across sets/variations.
+/// - Full `ALT_...` / `FAN_...` reference: matches exact reference or canonical booster reference
+///   (`<PREFIX>_<SET>_B_<FAC>_<NUM>_<RAR>`, so alt-arts/promos of a suspended card are also
+///   excluded; leading zeros on `<NUM>` are normalized).
+/// - Unprefixed family `<FAC>_<NUM>` (e.g. `LY_29`) or family+rarity `<FAC>_<NUM>_<RAR>`
+///   (e.g. `AX_17_R1`, `OR_27_R2`, `AX_53_C`; `R` aliases `R1`): scoped to official `ALT_`
+///   prints only so official banlists never silently ban `FAN_` cards.
+/// - Explicitly prefixed family (`ALT_<FAC>_<NUM>[_<RAR>]` or `FAN_<FAC>_<NUM>[_<RAR>]`):
+///   matches only prints with that prefix.
 pub(crate) fn nonunique_ref_matches_pattern(reference: &str, pattern: &str) -> bool {
     let full = reference.trim().to_ascii_uppercase();
     let e = pattern.trim().to_ascii_uppercase();
@@ -45,14 +48,24 @@ pub(crate) fn nonunique_ref_matches_pattern(reference: &str, pattern: &str) -> b
         && !parts[4].is_empty()
         && parts[4].bytes().all(|b| b.is_ascii_digit());
 
-    if e.starts_with("ALT_") || e.starts_with("FAN_") {
+    let ep: Vec<&str> = e.split('_').collect();
+
+    // Full prefixed reference (`<ALT|FAN>_<SET>_<PROD>_<FAC>_<NUM>_<RAR>[...]`).
+    if matches!(ep.first().copied(), Some("ALT" | "FAN")) && ep.len() >= 6 {
         if e == full {
             return true;
         }
-        if valid_prefixed {
-            let mut booster_parts = parts.clone();
-            booster_parts[2] = "B";
-            return booster_parts.join("_") == e;
+        if valid_prefixed && ep.len() == parts.len() {
+            let (Ok(ref_num), Ok(pat_num)) = (parts[4].parse::<u32>(), ep[4].parse::<u32>()) else {
+                return false;
+            };
+            let same_product_or_booster = ep[2] == parts[2] || ep[2] == "B";
+            return ep[0] == parts[0]
+                && ep[1] == parts[1]
+                && same_product_or_booster
+                && ep[3] == parts[3]
+                && pat_num == ref_num
+                && ep[5..] == parts[5..];
         }
         return false;
     }
@@ -63,24 +76,37 @@ pub(crate) fn nonunique_ref_matches_pattern(reference: &str, pattern: &str) -> b
     let Ok(ref_num) = parts[4].parse::<u32>() else {
         return false;
     };
+    let ref_prefix = parts[0];
     let ref_fac = parts[3];
     let ref_rarity = if parts[5] == "R" { "R1" } else { parts[5] };
 
-    let ep: Vec<&str> = e.split('_').collect();
-    if ep.len() < 2 || ep.len() > 3 || ep[1].is_empty() || !ep[1].bytes().all(|b| b.is_ascii_digit())
+    // Family or family+rarity pattern, optionally prefixed with `ALT_` or `FAN_`.
+    // Unprefixed entries default to `ALT` so official bans never match `FAN_` cards.
+    let (pat_prefix, rest) = match ep.first().copied() {
+        Some("ALT") => ("ALT", &ep[1..]),
+        Some("FAN") => ("FAN", &ep[1..]),
+        _ => ("ALT", &ep[..]),
+    };
+    if pat_prefix != ref_prefix {
+        return false;
+    }
+    if rest.len() < 2
+        || rest.len() > 3
+        || rest[1].is_empty()
+        || !rest[1].bytes().all(|b| b.is_ascii_digit())
     {
         return false;
     }
-    let Ok(pat_num) = ep[1].parse::<u32>() else {
+    let Ok(pat_num) = rest[1].parse::<u32>() else {
         return false;
     };
-    if ep[0] != ref_fac || pat_num != ref_num {
+    if rest[0] != ref_fac || pat_num != ref_num {
         return false;
     }
-    if ep.len() == 2 {
+    if rest.len() == 2 {
         return true;
     }
-    let pat_rarity = if ep[2] == "R" { "R1" } else { ep[2] };
+    let pat_rarity = if rest[2] == "R" { "R1" } else { rest[2] };
     pat_rarity == ref_rarity
 }
 
@@ -442,24 +468,33 @@ mod tests {
         assert!(!nonunique_ref_matches_pattern("ALT_CORE_B_AX_17_C", "AX_17_R1"));
         assert!(!nonunique_ref_matches_pattern("ALT_CORE_B_AX_17_R2", "AX_17_R1"));
 
-        // Family-only pattern matches all rarities and prints.
+        // Family-only pattern matches all rarities and prints (leading zeros & case normalized).
         assert!(nonunique_ref_matches_pattern("ALT_CORE_B_LY_29_C", "LY_29"));
-        assert!(nonunique_ref_matches_pattern("ALT_CORE_B_LY_29_R1", "LY_29"));
-        assert!(nonunique_ref_matches_pattern("ALT_TCS3_P_LY_29_R2", "LY_29"));
+        assert!(nonunique_ref_matches_pattern("ALT_CORE_B_LY_29_R1", "ly_029"));
+        assert!(nonunique_ref_matches_pattern("ALT_CORE_B_LY_02_C", "LY_2"));
+        assert!(nonunique_ref_matches_pattern("ALT_TCS3_P_LY_29_R2", "ALT_LY_29"));
         assert!(!nonunique_ref_matches_pattern("ALT_CORE_B_LY_28_C", "LY_29"));
+        assert!(!nonunique_ref_matches_pattern("ALT_CORE_B_LY_29_C", "FAN_LY_29"));
 
-        // Fan-content prints (`FAN_<SET>_...`) match family, family+rarity, exact, and booster ref.
-        assert!(nonunique_ref_matches_pattern("FAN_RUA1_A_LY_102_C", "LY_102"));
-        assert!(nonunique_ref_matches_pattern("FAN_RUA1_A_LY_102_C", "LY_102_C"));
+        // Unprefixed official bans must never silently match `FAN_` prints; explicit `FAN_`
+        // family, family+rarity, exact, and booster patterns match `FAN_` prints.
+        assert!(!nonunique_ref_matches_pattern("FAN_RUA1_A_LY_102_C", "LY_102"));
+        assert!(!nonunique_ref_matches_pattern("FAN_RUA1_A_LY_102_C", "LY_102_C"));
+        assert!(nonunique_ref_matches_pattern("FAN_RUA1_A_LY_102_C", "FAN_LY_102"));
+        assert!(nonunique_ref_matches_pattern("FAN_RUA1_A_LY_02_C", "fan_ly_2_c"));
         assert!(nonunique_ref_matches_pattern("FAN_RUA1_A_LY_102_C", "FAN_RUA1_B_LY_102_C"));
         assert!(nonunique_ref_matches_pattern("FAN_RUA1_A_LY_102_C", "FAN_RUA1_A_LY_102_C"));
         assert!(!nonunique_ref_matches_pattern("FAN_RUA1_A_LY_102_C", "ALT_RUA1_B_LY_102_C"));
-        assert!(!nonunique_ref_matches_pattern("FAN_RUA1_A_LY_102_C", "LY_102_R1"));
+        assert!(!nonunique_ref_matches_pattern("FAN_RUA1_A_LY_102_C", "FAN_LY_102_R1"));
 
-        // Full reference matches exact or canonical booster print of an alt-art.
+        // Full reference matches exact or canonical booster print of an alt-art (normalizing leading zeros).
         assert!(nonunique_ref_matches_pattern(
             "ALT_CORE_A_AX_17_R1",
             "ALT_CORE_B_AX_17_R1"
+        ));
+        assert!(nonunique_ref_matches_pattern(
+            "ALT_CORE_A_AX_01_R1",
+            "alt_core_b_ax_1_r1"
         ));
         assert!(!nonunique_ref_matches_pattern(
             "ALT_ALIZE_B_AX_17_R1",

@@ -127,7 +127,7 @@ impl CatalogBuilder {
         let family_changed = self
             .current
             .as_ref()
-            .map(|c| c.family_id != family_id)
+            .map(|c| c.prefix != parsed.prefix || c.family_id != family_id)
             .unwrap_or(true);
 
         if family_changed {
