@@ -505,7 +505,7 @@ Response (`200 OK`; `400` on invalid `editing` or wrong-type co-constraint `idGd
 
 ## `GET /healthz`
 
-Liveness probe (`200 OK`):
+Liveness and readiness probe (`200 OK`): the port only opens once the index is loaded.
 
 ```json
 { "message": "Hello World" }

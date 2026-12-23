@@ -33,8 +33,8 @@ ENV PORT=8080
 WORKDIR /app
 
 COPY --from=builder /app/target/release/uniques-http-api /app/uniques-http-api
-COPY uniques-http-api/config/default.toml /app/config/default.toml
-COPY deployment/production.toml /app/config/production.toml
+# deployment/production.toml is optional (not versioned): the pattern makes COPY accept its absence.
+COPY uniques-http-api/config/default.toml deploymen[t]/production.toml /app/config/
 
 RUN chown -R app:app /app
 

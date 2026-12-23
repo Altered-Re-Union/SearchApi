@@ -266,7 +266,7 @@ The repository-root [`Dockerfile`](../Dockerfile) builds a multi-stage `debian:b
 - `APP_ENV=production`
 - `CONFIG_DIR=/app/config`
 - `PORT=8080`
-- `/app/config/default.toml` (from `uniques-http-api/config/default.toml`) + `/app/config/production.toml` (from `./deployment/production.toml`)
+- `/app/config/default.toml` (from `uniques-http-api/config/default.toml`) + `/app/config/production.toml` (from `./deployment/production.toml`, optional)
 
 The production image **does not embed the card index** at build time. Supply the index source (`index.source = "object_store"` / `"http"`, or a mounted `"disk"` / `"archive"` path) in `deployment/production.toml` or via `INDEX__*` environment variables on Cloud Run / container startup.
 

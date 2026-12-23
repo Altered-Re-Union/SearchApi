@@ -115,7 +115,17 @@ See [CLI reference — `uniques-http-api`](docs/cli-reference.md#uniques-http-ap
 
 The root [`Dockerfile`](Dockerfile) builds a multi-stage production container image (`APP_ENV=production`, `CONFIG_DIR=/app/config`, `PORT=8080`).
 
-Unlike earlier setups, the image **does not embed the card index** at build time: it copies `uniques-http-api/config/default.toml` and `./deployment/production.toml` (create an empty `deployment/production.toml` if you rely solely on defaults and `INDEX__*` runtime environment variables) and loads the index from the configured `[index]` source (`object_store`, `http`, or a mounted `disk`/`archive` volume) at startup.
+Unlike earlier setups, the image **does not embed the card index** at build time: it copies `uniques-http-api/config/default.toml` and, when it exists, the unversioned `./deployment/production.toml`, and loads the index from the configured `[index]` source (`object_store`, `http`, or a mounted `disk`/`archive` volume) at startup. Without `production.toml`, configure it with environment variables:
+
+```bash
+docker build -t uniques-http-api .
+docker run --rm -p 8080:8080 \
+  -e INDEX__SOURCE=http \
+  -e INDEX__HTTP__URL=https://.../search/full_index.tar.zst \
+  uniques-http-api
+```
+
+**Start and stop.** The port opens once the index is loaded, which takes from seconds to minutes: use `GET /healthz` (or the open port) as the readiness check, and give the start-up probe enough time. If the index cannot be loaded, the process exits with an error. On `SIGTERM`, the server stops accepting connections, finishes the requests in progress and exits.
 
 ### Releasing a new index format
 
