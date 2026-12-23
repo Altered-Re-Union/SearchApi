@@ -7,8 +7,10 @@ use axum::{
 
 use crate::http::ServerState;
 
-pub fn router() -> Router<ServerState> {
-    Router::new()
-        .route("/healthz", get(handlers::healthz))
-        .route("/internal/reload", post(handlers::request_reload))
+pub fn public_router() -> Router<ServerState> {
+    Router::new().route("/healthz", get(handlers::healthz))
+}
+
+pub fn internal_router() -> Router<ServerState> {
+    Router::new().route("/internal/reload", post(handlers::request_reload))
 }

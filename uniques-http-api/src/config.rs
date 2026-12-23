@@ -135,7 +135,7 @@ pub enum IndexSourceKind {
     Http,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ReloadSettings {
     pub enabled: bool,
     #[serde(default)]
@@ -144,6 +144,21 @@ pub struct ReloadSettings {
     /// the published versions at once. Empty: the route answers 404.
     #[serde(default)]
     pub api_key: String,
+}
+
+impl std::fmt::Debug for ReloadSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = if self.api_key.is_empty() {
+            ""
+        } else {
+            "<redacted>"
+        };
+        f.debug_struct("ReloadSettings")
+            .field("enabled", &self.enabled)
+            .field("interval_secs", &self.interval_secs)
+            .field("api_key", &redacted)
+            .finish()
+    }
 }
 
 impl ReloadSettings {
@@ -708,5 +723,31 @@ mod tests {
         };
         validate_reload(&reload).unwrap();
         assert_eq!(reload.interval_secs().unwrap(), 30);
+    }
+
+    #[test]
+    fn reload_settings_debug_redacts_api_key() {
+        let with_key = ReloadSettings {
+            enabled: false,
+            interval_secs: None,
+            api_key: "super-secret-reload-token".to_string(),
+        };
+        let rendered = format!("{with_key:?}");
+        assert!(
+            !rendered.contains("super-secret-reload-token"),
+            "Debug output must never leak api_key: {rendered}"
+        );
+        assert!(rendered.contains("<redacted>"), "got: {rendered}");
+
+        let empty_key = ReloadSettings {
+            enabled: false,
+            interval_secs: None,
+            api_key: String::new(),
+        };
+        let rendered_empty = format!("{empty_key:?}");
+        assert!(
+            !rendered_empty.contains("<redacted>"),
+            "empty api_key should render empty, got: {rendered_empty}"
+        );
     }
 }

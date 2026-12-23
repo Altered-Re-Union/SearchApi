@@ -14,6 +14,20 @@ const NON_DECKABLE_CARD_TYPES: &[&str] = &[
     "FOILER",
 ];
 
+/// Non-unique rules retained on a loaded format so overlay-only reloads can rebuild non-unique
+/// bitmaps in memory without re-fetching format files or re-resolving Unique allowlists.
+#[derive(Debug, Clone, Default)]
+pub struct NonUniqueFormatRules {
+    pub excluded_sets: Vec<String>,
+    /// Explicit non-unique references from `included_refs` (Include) or `excluded_refs` (Exclude).
+    pub explicit_nonunique_refs: Vec<String>,
+    pub allow_all_nonuniques: bool,
+    pub exclude_non_deckables: bool,
+    pub excluded_nonunique_sets: Vec<String>,
+    pub excluded_nonunique_refs: Vec<String>,
+    pub excluded_nonunique_patterns: Vec<String>,
+}
+
 pub struct BuiltFormatBitmaps {
     pub negated: bool,
     pub unique: RoaringBitmap,
@@ -22,6 +36,7 @@ pub struct BuiltFormatBitmaps {
     /// Excluded non-unique prints for Include formats with `allow_all_nonuniques == true`
     /// (forbidden sets, suspended/banned family/rarity/ref patterns, non-deckable card types).
     pub nonunique_excluded: RoaringBitmap,
+    pub nonunique_rules: NonUniqueFormatRules,
 }
 
 /// Match a non-unique print reference against a format ban/suspension entry using the same rules
@@ -110,9 +125,11 @@ pub(crate) fn nonunique_ref_matches_pattern(reference: &str, pattern: &str) -> b
     pat_rarity == ref_rarity
 }
 
-fn build_nonunique_exclusions(
+fn build_nonunique_exclusions_from_rules(
     nonunique: Option<&NonUniqueQueryIndex>,
-    def: &FormatDefinition,
+    excluded_sets: &[String],
+    excluded_refs: &[String],
+    excluded_patterns: &[String],
     exclude_non_deckables: bool,
 ) -> RoaringBitmap {
     let Some(nu) = nonunique else {
@@ -120,7 +137,7 @@ fn build_nonunique_exclusions(
     };
     let mut excluded = RoaringBitmap::new();
 
-    for set in &def.excluded_nonunique_sets {
+    for set in excluded_sets {
         let upper = set.trim().to_ascii_uppercase();
         if !upper.is_empty() {
             excluded |= nu.set_bitmap_for_code(&upper);
@@ -135,10 +152,9 @@ fn build_nonunique_exclusions(
         }
     }
 
-    let patterns: Vec<&str> = def
-        .excluded_nonunique_refs
+    let patterns: Vec<&str> = excluded_refs
         .iter()
-        .chain(def.excluded_nonunique_patterns.iter())
+        .chain(excluded_patterns.iter())
         .map(String::as_str)
         .filter(|s| !s.trim().is_empty())
         .collect();
@@ -160,6 +176,49 @@ fn build_nonunique_exclusions(
     }
 
     excluded
+}
+
+/// Rebuild only the non-unique bitmaps `(nonunique_bitmap, nonunique_excluded)` against a new
+/// [`NonUniqueQueryIndex`] using the retained [`NonUniqueFormatRules`], preserving Unique bitmaps
+/// untouched during overlay-only reloads.
+pub(crate) fn rebuild_nonunique_bitmaps(
+    nonunique: &NonUniqueQueryIndex,
+    negated: bool,
+    rules: &NonUniqueFormatRules,
+) -> Result<(RoaringBitmap, RoaringBitmap)> {
+    let mut nonunique_bmp = RoaringBitmap::new();
+    for reference in &rules.explicit_nonunique_refs {
+        let print_idx = nonunique
+            .resolve_reference(reference)
+            .filter(|&idx| nonunique.reference_for(idx) == Some(reference.as_str()))
+            .with_context(|| format!("non-unique reference {reference:?} not in overlay"))?;
+        nonunique_bmp.insert(print_idx);
+    }
+
+    if negated {
+        for code in &rules.excluded_sets {
+            if let Some(b) = nonunique.set.get(code) {
+                nonunique_bmp |= b;
+            }
+        }
+        return Ok((nonunique_bmp, RoaringBitmap::new()));
+    }
+
+    let exclusions = build_nonunique_exclusions_from_rules(
+        Some(nonunique),
+        &rules.excluded_nonunique_sets,
+        &rules.excluded_nonunique_refs,
+        &rules.excluded_nonunique_patterns,
+        rules.exclude_non_deckables,
+    );
+    if rules.allow_all_nonuniques {
+        Ok((nonunique_bmp, exclusions))
+    } else {
+        if !exclusions.is_empty() {
+            nonunique_bmp -= &exclusions;
+        }
+        Ok((nonunique_bmp, RoaringBitmap::new()))
+    }
 }
 
 fn apply_sibling_formats_defaults(
@@ -187,14 +246,16 @@ fn apply_sibling_formats_defaults(
 
 /// Resolve mixed unique and non-unique references strictly in O(1) per reference using the
 /// loaded hash lookup indexes (matching `index_core::refs_bitmap::build_bitmaps_from_mixed_ref_strs`
-/// semantics, including verbatim case-sensitive non-unique matching).
+/// semantics, including verbatim case-sensitive non-unique matching). Also returns the list of
+/// non-unique references so overlay-only reloads can remap them without re-resolving Uniques.
 fn resolve_mixed_refs(
     index: &UniquesIndex,
     nonunique: Option<&NonUniqueQueryIndex>,
     refs: &[String],
-) -> Result<(RoaringBitmap, RoaringBitmap)> {
+) -> Result<(RoaringBitmap, RoaringBitmap, Vec<String>)> {
     let mut unique = RoaringBitmap::new();
     let mut nonunique_bmp = RoaringBitmap::new();
+    let mut nonunique_refs = Vec::new();
     for reference in refs {
         if let Ok(parsed) = parse_card_reference(reference) {
             let bit = index
@@ -211,8 +272,9 @@ fn resolve_mixed_refs(
             })
             .with_context(|| format!("invalid reference {reference:?}"))?;
         nonunique_bmp.insert(print_idx);
+        nonunique_refs.push(reference.clone());
     }
-    Ok((unique, nonunique_bmp))
+    Ok((unique, nonunique_bmp, nonunique_refs))
 }
 
 /// Build format bitmaps for both catalogs.
@@ -223,19 +285,29 @@ pub fn build_format_bitmap(
 ) -> Result<BuiltFormatBitmaps> {
     match def.mode().map_err(|e| anyhow!(e))? {
         FormatMode::Include => {
-            let (unique, mut nonunique_bmp) =
+            let (unique, mut nonunique_bmp, explicit_nonunique_refs) =
                 resolve_mixed_refs(index, nonunique, &def.included_refs)?;
             let allow_all_nonuniques = def
                 .allow_all_nonuniques
                 .unwrap_or_else(|| nonunique_bmp.is_empty() && !unique.is_empty());
+            let exclude_non_deckables = def
+                .exclude_non_deckable_types
+                .unwrap_or(allow_all_nonuniques);
             let nonunique_excluded = if allow_all_nonuniques {
-                let exclude_non_deckables = def.exclude_non_deckable_types.unwrap_or(true);
-                build_nonunique_exclusions(nonunique, def, exclude_non_deckables)
-            } else {
-                let extra_excl = build_nonunique_exclusions(
+                build_nonunique_exclusions_from_rules(
                     nonunique,
-                    def,
-                    def.exclude_non_deckable_types.unwrap_or(false),
+                    &def.excluded_nonunique_sets,
+                    &def.excluded_nonunique_refs,
+                    &def.excluded_nonunique_patterns,
+                    exclude_non_deckables,
+                )
+            } else {
+                let extra_excl = build_nonunique_exclusions_from_rules(
+                    nonunique,
+                    &def.excluded_nonunique_sets,
+                    &def.excluded_nonunique_refs,
+                    &def.excluded_nonunique_patterns,
+                    exclude_non_deckables,
                 );
                 if !extra_excl.is_empty() {
                     nonunique_bmp -= &extra_excl;
@@ -248,6 +320,15 @@ pub fn build_format_bitmap(
                 nonunique: nonunique_bmp,
                 allow_all_nonuniques,
                 nonunique_excluded,
+                nonunique_rules: NonUniqueFormatRules {
+                    excluded_sets: Vec::new(),
+                    explicit_nonunique_refs,
+                    allow_all_nonuniques,
+                    exclude_non_deckables,
+                    excluded_nonunique_sets: def.excluded_nonunique_sets.clone(),
+                    excluded_nonunique_refs: def.excluded_nonunique_refs.clone(),
+                    excluded_nonunique_patterns: def.excluded_nonunique_patterns.clone(),
+                },
             })
         }
         FormatMode::Exclude => {
@@ -263,6 +344,7 @@ pub fn build_format_bitmap(
             }
             let mut unique = RoaringBitmap::new();
             let mut nonunique_bmp = RoaringBitmap::new();
+            let mut explicit_nonunique_refs = Vec::new();
             if !def.excluded_sets.is_empty() {
                 for code in &def.excluded_sets {
                     let in_unique = index.set_bitmaps().by_set.contains_key(code);
@@ -279,9 +361,11 @@ pub fn build_format_bitmap(
                 unique |= index.set_bitmaps().union_requested(&def.excluded_sets);
             }
             if !def.excluded_refs.is_empty() {
-                let (u_refs, nu_refs) = resolve_mixed_refs(index, nonunique, &def.excluded_refs)?;
+                let (u_refs, nu_refs, nu_ref_strs) =
+                    resolve_mixed_refs(index, nonunique, &def.excluded_refs)?;
                 unique |= u_refs;
                 nonunique_bmp |= nu_refs;
+                explicit_nonunique_refs = nu_ref_strs;
             }
             Ok(BuiltFormatBitmaps {
                 negated: true,
@@ -289,6 +373,11 @@ pub fn build_format_bitmap(
                 nonunique: nonunique_bmp,
                 allow_all_nonuniques: false,
                 nonunique_excluded: RoaringBitmap::new(),
+                nonunique_rules: NonUniqueFormatRules {
+                    excluded_sets: def.excluded_sets.clone(),
+                    explicit_nonunique_refs,
+                    ..NonUniqueFormatRules::default()
+                },
             })
         }
     }

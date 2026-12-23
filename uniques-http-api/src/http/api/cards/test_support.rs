@@ -249,12 +249,14 @@ pub(crate) fn test_state() -> AppState {
     let no_effect_bitmap =
         build_no_effect_bitmap(&present_cards, &cards, &BTreeMap::new(), &id_gd_per_line);
 
-    let idgd_by_id = idgd_catalog
-        .entries
-        .iter()
-        .enumerate()
-        .map(|(idx, e)| (e.id_gd, idx))
-        .collect();
+    let idgd_by_id = Arc::new(
+        idgd_catalog
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(idx, e)| (e.id_gd, idx))
+            .collect(),
+    );
 
     let index = UniquesIndex {
         core: Arc::new(UniquesCore {
@@ -288,6 +290,7 @@ pub(crate) fn test_state() -> AppState {
         effect_keys_by_locale: std::collections::BTreeMap::new(),
         effect_expanded_by_id_locale: std::collections::BTreeMap::new(),
         keyword_bitmaps: BTreeMap::new(),
+        keywords_i18n: Arc::default(),
         artist_credits: Default::default(),
         subtype_bitmaps,
         banned: RoaringBitmap::new(),
@@ -408,6 +411,7 @@ pub(crate) fn test_state_with_sets() -> AppState {
         effect_keys_by_locale: std::collections::BTreeMap::new(),
         effect_expanded_by_id_locale: std::collections::BTreeMap::new(),
         keyword_bitmaps: BTreeMap::new(),
+        keywords_i18n: Arc::default(),
         artist_credits: Default::default(),
         subtype_bitmaps,
         banned: RoaringBitmap::new(),

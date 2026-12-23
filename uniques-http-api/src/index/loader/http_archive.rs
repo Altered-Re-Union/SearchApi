@@ -524,6 +524,10 @@ pub(crate) mod test_server {
             self.files.lock().unwrap().insert(path.to_string(), body.into());
         }
 
+        pub(crate) fn remove(&self, path: &str) {
+            self.files.lock().unwrap().remove(path);
+        }
+
         /// Answer 503 to everything.
         pub(crate) fn set_down(&self, down: bool) {
             *self.down.lock().unwrap() = down;

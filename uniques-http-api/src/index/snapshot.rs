@@ -101,12 +101,11 @@ impl QuerySnapshot {
         overlay: IndexOverlay,
         settings: &Settings,
     ) -> Result<Self> {
-        let mut index = (*self.index).clone();
-        index.apply_overlay(&overlay)?;
-        if let Some(credits) = &overlay.artist_credits {
-            index.artist_credits =
-                Arc::new(resolve_artist_credits(Some(credits), &settings.artists)?);
-        }
+        let artist_credits = match &overlay.artist_credits {
+            Some(credits) => Arc::new(resolve_artist_credits(Some(credits), &settings.artists)?),
+            None => Arc::clone(&self.index.artist_credits),
+        };
+        let index = self.index.with_overlay(&overlay, Arc::clone(&artist_credits))?;
         let families = if overlay.families.is_empty() {
             Arc::clone(&self.families)
         } else {
@@ -114,7 +113,7 @@ impl QuerySnapshot {
         };
         let mut nonunique = overlay.nonunique;
         nonunique.bind_families(&families);
-        nonunique.artist_credits = Arc::clone(&index.artist_credits);
+        nonunique.artist_credits = artist_credits;
 
         let formats = match settings.formats.as_ref().filter(|f| f.is_enabled()) {
             Some(formats) => Arc::new(rebuild_format_index(
@@ -137,14 +136,14 @@ impl QuerySnapshot {
             CollectionStore::new(&settings.collections)
         };
 
-        let mut next = Self::from_parts(
+        let mut next = Self::from_parts_with_version(
             Arc::new(index),
             Some(Arc::new(nonunique)),
             families,
             formats,
             collections,
+            Some(self.base_version),
         );
-        next.base_version = self.base_version;
         next.overlay_version = version;
         Ok(next)
     }
@@ -175,7 +174,9 @@ impl QuerySnapshot {
             for (sub_ref, locs) in &nu.subtypes_i18n {
                 let entry = subtype_names.entry(sub_ref.clone()).or_default();
                 for (loc, name) in locs {
-                    entry.entry(loc.clone()).or_insert_with(|| name.clone());
+                    if !name.is_empty() {
+                        entry.insert(loc.clone(), name.clone());
+                    }
                 }
             }
         }

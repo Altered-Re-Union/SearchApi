@@ -1,17 +1,22 @@
 use std::sync::Arc;
-
-use tokio::sync::Notify;
+use std::time::Duration;
 
 use crate::config::Settings;
+use crate::index::ReloadCoordinator;
 
 pub use crate::index::{AppState, QuerySnapshot};
+
+/// Default server-side timeout for `POST /internal/reload?wait=true`.
+pub const DEFAULT_RELOAD_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub struct ServerState {
     pub app: Arc<AppState>,
     pub settings: Arc<Settings>,
-    /// Wakes the reload task up (see [`crate::index::spawn_hot_reload`]).
-    pub reload_requests: Arc<Notify>,
+    /// Coordinates reload requests and `?wait=true` completions with [`crate::index::spawn_hot_reload`].
+    pub reload: Arc<ReloadCoordinator>,
+    /// Bounded wait timeout for `POST /internal/reload?wait=true`.
+    pub reload_wait_timeout: Duration,
 }
 
 impl ServerState {
@@ -19,7 +24,8 @@ impl ServerState {
         Self {
             app,
             settings,
-            reload_requests: Arc::default(),
+            reload: Arc::default(),
+            reload_wait_timeout: DEFAULT_RELOAD_WAIT_TIMEOUT,
         }
     }
 }

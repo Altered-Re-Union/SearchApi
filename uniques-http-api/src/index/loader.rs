@@ -1122,7 +1122,7 @@ pub fn load_uniques_index_from(storage: &impl IndexStorage) -> Result<UniquesInd
         }),
         catalog,
         idgd_catalog,
-        idgd_by_id,
+        idgd_by_id: Arc::new(idgd_by_id),
         subtype_bitmaps,
         banned,
         errated,
@@ -1133,6 +1133,7 @@ pub fn load_uniques_index_from(storage: &impl IndexStorage) -> Result<UniquesInd
         effect_keys_by_locale,
         effect_expanded_by_id_locale,
         keyword_bitmaps,
+        keywords_i18n: Arc::default(),
         artist_credits: Default::default(),
     })
 }

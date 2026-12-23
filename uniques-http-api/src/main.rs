@@ -38,7 +38,7 @@ async fn main() -> anyhow::Result<()> {
             Arc::clone(&settings),
             source,
             overlay,
-            Arc::clone(&server.reload_requests),
+            Arc::clone(&server.reload),
         );
     }
 

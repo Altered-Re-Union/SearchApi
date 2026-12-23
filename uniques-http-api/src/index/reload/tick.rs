@@ -16,7 +16,9 @@ pub(super) async fn reload_index(
     source: &(impl IndexSource + 'static),
     overlay: Option<&OverlaySource>,
 ) -> anyhow::Result<()> {
-    let current = state.current_built_at_secs();
+    let current_snap = state.snapshot();
+    let current_base = current_snap.base_version;
+    let current_overlay = current_snap.overlay_version;
     let started = Instant::now();
     let source = source.clone();
     let overlay = overlay.cloned();
@@ -24,16 +26,24 @@ pub(super) async fn reload_index(
     let snapshot = tokio::task::spawn_blocking(move || {
         let token = source.read_version()?;
         let published = token.version();
-        if published <= current {
+        if published <= current_base {
             return Ok(None);
         }
-        tracing::info!("index hot-reload starting: version {current} -> {published}");
+        tracing::info!("index hot-reload starting: version {current_base} -> {published}");
         // Before the index, which is much larger: without its overlay, the new index would bring
         // cards back to an older state, so the active one stays until both can be read.
         let overlay = match overlay {
             Some(overlay) => overlay.load_newer_than(published)?,
             None => None,
         };
+        let expected_overlay_version = overlay.as_ref().map_or(published, |(v, _)| *v);
+        if expected_overlay_version < current_overlay {
+            tracing::warn!(
+                "index hot-reload deferred: effective overlay version {expected_overlay_version} \
+                 would regress active overlay {current_overlay}"
+            );
+            return Ok(None);
+        }
         let snapshot = QuerySnapshot::assemble(
             source.load_bundle(&token)?,
             &settings.artists,
@@ -41,7 +51,16 @@ pub(super) async fn reload_index(
             &settings.collections,
         )?;
         match overlay {
-            Some((version, overlay)) => snapshot.with_overlay(version, overlay, &settings),
+            Some((version, overlay)) if version > snapshot.base_version => {
+                snapshot.with_overlay(version, overlay, &settings)
+            }
+            Some((version, _)) => {
+                tracing::info!(
+                    "discarding overlay version {version}: not newer than loaded base version {}",
+                    snapshot.base_version
+                );
+                Ok(snapshot)
+            }
             None => Ok(snapshot),
         }
         .map(Some)
@@ -52,13 +71,16 @@ pub(super) async fn reload_index(
     };
 
     let elapsed = started.elapsed().as_secs_f64();
+    let loaded_base = snapshot.base_version;
+    let loaded_overlay = snapshot.overlay_version;
     match state.commit_assembled_if_newer(snapshot) {
         Some((old, new)) => {
             tracing::info!("index hot-reloaded: version {old} -> {new} ({elapsed:.2}s)");
         }
         None => {
             tracing::warn!(
-                "index hot-reload skipped: the loaded index is not newer than {current} ({elapsed:.2}s)"
+                "index hot-reload skipped: loaded (base={loaded_base}, overlay={loaded_overlay}) \
+                 does not advance active (base={current_base}, overlay={current_overlay}) ({elapsed:.2}s)"
             );
         }
     }
@@ -234,6 +256,45 @@ mod tests {
         assert_eq!(server.app.current_built_at_secs(), 105);
 
         // Second tick with the same sidecar version must not reload again.
+        reload_index(&server.app, &server.settings, &source, None)
+            .await
+            .unwrap();
+        assert_eq!(source.load_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn reload_index_supports_monotonic_counter_sidecar_versions() {
+        // Manifest built_at_secs is a large Unix timestamp, while version.json uses small
+        // monotonic counters (1 -> 2). Decoupling lets counter 2 supersede counter 1 cleanly.
+        let mut initial = UniquesIndex::minimal_for_test(
+            Catalog {
+                set: "TEST".to_string(),
+                faction_order: vec![],
+                families: vec![],
+                total_bit_span: 0,
+            },
+            1_710_000_000,
+        );
+        initial.core_mut().present_cards = roaring::RoaringBitmap::new();
+        let snap = QuerySnapshot::from_parts_with_version(
+            Arc::new(initial),
+            None,
+            Arc::new(BTreeMap::new()),
+            Arc::new(crate::formats::FormatIndex::empty()),
+            crate::collections::CollectionStore::new(&crate::config::CollectionsSettings::default()),
+            Some(1),
+        );
+        let server = ServerState::for_test(AppState::new(snap));
+        assert_eq!(server.app.current_built_at_secs(), 1);
+
+        let source = FakeIndexSource::with_sidecar(2, 1_710_000_500);
+        reload_index(&server.app, &server.settings, &source, None)
+            .await
+            .unwrap();
+        assert_eq!(source.load_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(server.app.current_built_at_secs(), 2);
+
+        // Next tick with same counter 2 is a no-op.
         reload_index(&server.app, &server.settings, &source, None)
             .await
             .unwrap();

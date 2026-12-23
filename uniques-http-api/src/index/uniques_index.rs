@@ -55,7 +55,7 @@ pub struct UniquesIndex {
     pub catalog: Catalog,
     pub idgd_catalog: IdGdCatalog,
     /// O(1) lookup from `id_gd` to entry index in `idgd_catalog.entries` (built once at load).
-    pub idgd_by_id: HashMap<u32, usize>,
+    pub idgd_by_id: Arc<HashMap<u32, usize>>,
     /// Derived at load time from `catalog.json`'s per-family `card_sub_types` (no separate
     /// bitmap files on disk) — a print can belong to more than one subtype.
     pub subtype_bitmaps: BTreeMap<String, RoaringBitmap>,
@@ -75,6 +75,9 @@ pub struct UniquesIndex {
     /// Precomputed canonical keyword bitmaps (including `"ECHO"` from `EffectLine::Ec`), derived
     /// once at load time via `index_core::effect_text`.
     pub keyword_bitmaps: BTreeMap<String, RoaringBitmap>,
+    /// Last bound localized keyword display map (`nonunique/keywords.json`), kept so an overlay
+    /// that updates effect texts while omitting `keywords.json` preserves keyword expansions.
+    pub keywords_i18n: Arc<BTreeMap<String, BTreeMap<String, String>>>,
     /// Printed artist credit -> searchable names (`artist[]`, `/api/v2/artists`). Empty (each
     /// credit is its own name) until bound by `bind_artist_credits` at load time.
     pub artist_credits: Arc<ArtistCredits>,
@@ -132,6 +135,7 @@ impl UniquesIndex {
             build_effect_text_search_keys(&self.idgd_catalog, Some(keywords_i18n));
         self.effect_keys_by_locale = by_locale;
         self.effect_expanded_by_id_locale = expanded;
+        self.keywords_i18n = Arc::new(keywords_i18n.clone());
     }
 
     fn effect_keys_bitmap(
@@ -572,7 +576,7 @@ impl UniquesIndex {
                 set: catalog.set.clone(),
                 entries: vec![],
             },
-            idgd_by_id: HashMap::new(),
+            idgd_by_id: Arc::new(HashMap::new()),
             catalog,
             subtype_bitmaps: BTreeMap::new(),
             banned: RoaringBitmap::new(),
@@ -584,6 +588,7 @@ impl UniquesIndex {
             effect_keys_by_locale: BTreeMap::new(),
             effect_expanded_by_id_locale: BTreeMap::new(),
             keyword_bitmaps: BTreeMap::new(),
+            keywords_i18n: Arc::default(),
             artist_credits: Default::default(),
         }
     }
@@ -912,7 +917,7 @@ mod tests {
                 idgd_entry(3, "OUTPUT", "draw a card"),
             ],
         };
-        idx.idgd_by_id = HashMap::from([(1, 0), (2, 1), (3, 2)]);
+        idx.idgd_by_id = Arc::new(HashMap::from([(1, 0), (2, 1), (3, 2)]));
         idx.core_mut().id_gd_whole = BTreeMap::from([
             (1, RoaringBitmap::from_iter([0, 1])),
             (2, RoaringBitmap::from_iter([0, 1])),

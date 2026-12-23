@@ -58,14 +58,15 @@ impl AppState {
 
     /// Atomically commit an assembled snapshot under the write lock iff its base version
     /// (`version.json.version`, or effective `built_at_secs` for local sources) is strictly newer
-    /// than the active one. Returns the old and new versions.
+    /// than the active one AND its `overlay_version` does not regress an active newer overlay.
+    /// Returns the old and new base versions.
     pub(crate) fn commit_assembled_if_newer(&self, snapshot: QuerySnapshot) -> Option<(u64, u64)> {
         let mut guard = self.query.write().expect("query lock poisoned");
-        let old_secs = guard.base_version;
-        let new_secs = snapshot.base_version;
-        if new_secs > old_secs {
+        let old_base = guard.base_version;
+        let new_base = snapshot.base_version;
+        if new_base > old_base && snapshot.overlay_version >= guard.overlay_version {
             *guard = Arc::new(snapshot);
-            Some((old_secs, new_secs))
+            Some((old_base, new_base))
         } else {
             None
         }
@@ -169,6 +170,25 @@ mod tests {
         assert_eq!(state.commit_assembled_if_newer(snapshot_with_index(20)), None);
         assert_eq!(state.commit_assembled_if_newer(snapshot_with_index(10)), None);
         assert_eq!(state.current_built_at_secs(), 20);
+    }
+
+    #[test]
+    fn commit_assembled_if_newer_rejects_overlay_regression() {
+        let mut active = snapshot_with_index(10);
+        active.overlay_version = 30;
+        let state = AppState::new(active);
+
+        // Newer base (20 > 10), but overlay_version (20) < active overlay (30): must reject.
+        assert_eq!(state.commit_assembled_if_newer(snapshot_with_index(20)), None);
+        assert_eq!(state.snapshot().base_version, 10);
+        assert_eq!(state.snapshot().overlay_version, 30);
+
+        // Newer base (20 > 10) carrying overlay_version 30 (>= 30): must commit.
+        let mut carried = snapshot_with_index(20);
+        carried.overlay_version = 30;
+        assert_eq!(state.commit_assembled_if_newer(carried), Some((10, 20)));
+        assert_eq!(state.snapshot().base_version, 20);
+        assert_eq!(state.snapshot().overlay_version, 30);
     }
 
     #[test]

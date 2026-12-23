@@ -16,7 +16,7 @@ pub use loader::{
 };
 pub use reload::{
     refresh_overlay, spawn_hot_reload, AnyIndexSource, DiskIndexSource, HttpIndexSource,
-    OverlaySource, RemoteIndexSource,
+    OverlaySource, ReloadCoordinator, RemoteIndexSource,
 };
 pub use query::QueryError;
 pub(crate) use snapshot::CardLookupError;
