@@ -261,7 +261,7 @@ fn config_dir() -> PathBuf {
 fn apply_legacy_env_overrides(settings: &mut Settings) {
     if let Ok(path) = std::env::var("INDEX_PATH") {
         if !path.trim().is_empty() {
-            eprintln!("note: INDEX_PATH env override; prefer index.path in config");
+            tracing::warn!("note: INDEX_PATH env override; prefer index.path in config");
             settings.index.path = Some(path);
         }
     }
@@ -280,7 +280,7 @@ fn apply_legacy_env_overrides(settings: &mut Settings) {
 
     if let Ok(path) = std::env::var("FORMATS_PATH") {
         if !path.trim().is_empty() {
-            eprintln!("note: FORMATS_PATH env override; prefer formats.source.path in config");
+            tracing::warn!("note: FORMATS_PATH env override; prefer formats.source.path in config");
             settings.formats = Some(FormatsSettings {
                 source: FormatsSourceConfig::Disk { path },
                 reload_interval_secs: settings

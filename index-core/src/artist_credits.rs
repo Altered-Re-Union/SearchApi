@@ -226,7 +226,7 @@ impl ArtistCredits {
             return false;
         }
         let key = credit.to_lowercase();
-        if wanted.iter().any(|w| *w == key) {
+        if wanted.contains(&key) {
             return true;
         }
         self.by_credit

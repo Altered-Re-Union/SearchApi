@@ -20,7 +20,7 @@ pub fn spawn_formats_hot_reload(
         loop {
             interval.tick().await;
             if let Err(e) = formats_reload_tick(&state, &settings).await {
-                eprintln!("formats hot-reload tick failed: {e:#}");
+                tracing::error!("formats hot-reload tick failed: {e:#}");
             }
         }
     });
@@ -45,7 +45,7 @@ async fn formats_reload_tick(state: &Arc<AppState>, settings: &Settings) -> anyh
         return Ok(());
     }
 
-    eprintln!("formats hot-reload starting: format manifest or rules snapshot changed");
+    tracing::info!("formats hot-reload starting: format manifest or rules snapshot changed");
     let settings = formats_settings.clone();
     let index = Arc::clone(&current.index);
     let nonunique = current.nonunique.clone();
@@ -67,9 +67,9 @@ async fn formats_reload_tick(state: &Arc<AppState>, settings: &Settings) -> anyh
         expected_nonunique.as_ref(),
         Arc::new(new_formats),
     ) {
-        eprintln!("formats hot-reloaded");
+        tracing::info!("formats hot-reloaded");
     } else {
-        eprintln!("formats hot-reload skipped: index reloaded concurrently");
+        tracing::info!("formats hot-reload skipped: index reloaded concurrently");
     }
     Ok(())
 }

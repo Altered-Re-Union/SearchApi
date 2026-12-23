@@ -87,7 +87,7 @@ pub fn discover_card_files(
         }
     }
 
-    files.sort_by(|a, b| sort_key(&a.parsed).cmp(&sort_key(&b.parsed)));
+    files.sort_by_key(|a| sort_key(&a.parsed));
 
     Ok(DiscoverResult {
         files,
