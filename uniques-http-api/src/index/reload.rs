@@ -14,7 +14,7 @@ use tokio::time::MissedTickBehavior;
 pub use disk::DiskIndexSource;
 pub use http::HttpIndexSource;
 pub use remote::RemoteIndexSource;
-pub use source::IndexSource;
+pub use source::{IndexSource, IndexVersionToken};
 
 #[derive(Clone)]
 pub enum AnyIndexSource {
@@ -24,7 +24,7 @@ pub enum AnyIndexSource {
 }
 
 impl IndexSource for AnyIndexSource {
-    fn read_version(&self) -> anyhow::Result<u64> {
+    fn read_version(&self) -> anyhow::Result<IndexVersionToken> {
         match self {
             Self::Disk(source) => source.read_version(),
             Self::Http(source) => source.read_version(),
@@ -32,11 +32,14 @@ impl IndexSource for AnyIndexSource {
         }
     }
 
-    fn load_bundle(&self) -> anyhow::Result<crate::index::loader::LoadedIndexBundle> {
+    fn load_bundle(
+        &self,
+        version: &IndexVersionToken,
+    ) -> anyhow::Result<crate::index::loader::LoadedIndexBundle> {
         match self {
-            Self::Disk(source) => source.load_bundle(),
-            Self::Http(source) => source.load_bundle(),
-            Self::Remote(source) => source.load_bundle(),
+            Self::Disk(source) => source.load_bundle(version),
+            Self::Http(source) => source.load_bundle(version),
+            Self::Remote(source) => source.load_bundle(version),
         }
     }
 }

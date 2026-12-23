@@ -1,9 +1,9 @@
 //! Download of a published archive over plain HTTP(S), with an optional local cache.
 
-use std::fs::{self, File};
-use std::io::{self, BufWriter, Write};
+use std::fs;
+use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -19,9 +19,49 @@ use super::sidecar::{hex, IndexVersionSidecar};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(600);
+/// Upper bound on `version.json` / `nonunique_version.json` response bodies (1 MiB).
+const MAX_VERSION_BODY_BYTES: usize = 1024 * 1024;
+/// Total HTTP attempts for transient transport / 5xx / 429 / 408 errors.
+const MAX_HTTP_ATTEMPTS: u32 = 3;
+/// Consecutive SHA-256 mismatch downloads allowed for a single published sidecar before rejecting
+/// it until a newer sidecar is published (absorbs brief propagation lag without retrying forever).
+const MAX_SHA256_MISMATCH_RETRIES: u32 = 3;
 const PARTIAL_SUFFIX: &str = ".part";
 /// A partial download older than this was left by a process that was killed.
 const STALE_PARTIAL_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Process-wide blocking HTTP client. Keeping it in a `static OnceLock` reuses TCP/TLS pools
+/// across calls while ensuring the blocking client is never dropped on an async Tokio worker.
+static SHARED_HTTP_CLIENT: OnceLock<std::result::Result<Client, String>> = OnceLock::new();
+
+fn shared_http_client() -> Result<&'static Client> {
+    SHARED_HTTP_CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .connect_timeout(CONNECT_TIMEOUT)
+                .build()
+                .map_err(|e| format!("build http client: {e}"))
+        })
+        .as_ref()
+        .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+fn retry_backoff(attempt: u32) -> Duration {
+    #[cfg(test)]
+    {
+        Duration::from_millis(10 * u64::from(attempt))
+    }
+    #[cfg(not(test))]
+    {
+        Duration::from_millis(250 * u64::from(attempt))
+    }
+}
+
+fn is_retryable_status(status: StatusCode) -> bool {
+    status.is_server_error()
+        || status == StatusCode::TOO_MANY_REQUESTS
+        || status == StatusCode::REQUEST_TIMEOUT
+}
 
 /// A `.tar.zst` archive and the version sidecar published next to it.
 ///
@@ -35,9 +75,11 @@ pub(crate) struct HttpArchiveClient {
     archive_url: String,
     version_url: String,
     cache_dir: Option<PathBuf>,
-    /// Published version whose verified content does not load, so that polls do not download it
-    /// again and again.
+    /// Published version whose verified content does not load (or repeatedly failed SHA-256
+    /// verification), so that polls do not download it again and again.
     rejected: Arc<Mutex<Option<IndexVersionSidecar>>>,
+    /// Consecutive SHA-256 mismatch count for the latest failing sidecar.
+    sha256_mismatches: Arc<Mutex<Option<(IndexVersionSidecar, u32)>>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -67,6 +109,7 @@ impl HttpArchiveClient {
             archive_url,
             cache_dir,
             rejected: Arc::default(),
+            sha256_mismatches: Arc::default(),
         }
     }
 
@@ -82,10 +125,22 @@ impl HttpArchiveClient {
         if matches!(response.status(), StatusCode::NOT_FOUND | StatusCode::FORBIDDEN) {
             return Ok(None);
         }
-        let body = response
+        let response = response
             .error_for_status()
-            .and_then(Response::bytes)
             .with_context(|| format!("fetch {url}"))?;
+        if let Some(len) = response.content_length() {
+            if len > MAX_VERSION_BODY_BYTES as u64 {
+                bail!("version sidecar {url} exceeds {MAX_VERSION_BODY_BYTES} bytes ({len} bytes)");
+            }
+        }
+        let mut body = Vec::new();
+        response
+            .take((MAX_VERSION_BODY_BYTES as u64) + 1)
+            .read_to_end(&mut body)
+            .with_context(|| format!("read {url}"))?;
+        if body.len() > MAX_VERSION_BODY_BYTES {
+            bail!("version sidecar {url} exceeds {MAX_VERSION_BODY_BYTES} bytes");
+        }
         serde_json::from_slice(&body)
             .map(Some)
             .with_context(|| format!("parse {url}"))
@@ -97,16 +152,29 @@ impl HttpArchiveClient {
         &self,
         load: impl Fn(&TarZstIndexStorage) -> Result<T>,
     ) -> Result<T> {
+        self.load_latest_with_version(load).map(|(_, value)| value)
+    }
+
+    /// Like [`Self::load_latest`], also returning the `version.json` version (live or cached) when
+    /// one was present.
+    pub(crate) fn load_latest_with_version<T>(
+        &self,
+        load: impl Fn(&TarZstIndexStorage) -> Result<T>,
+    ) -> Result<(Option<u64>, T)> {
         let published = match self.fetch_version() {
-            Ok(sidecar) => self.load_version(sidecar.as_ref(), &load),
+            Ok(sidecar) => {
+                let version = sidecar.as_ref().map(|s| s.version);
+                self.load_version(sidecar.as_ref(), &load)
+                    .map(|value| (version, value))
+            }
             // Without a cache, the archive itself may still be reachable.
             Err(err) if self.cache_meta().is_none() => {
                 tracing::warn!("{err:#}; fetching {} without a version", self.archive_url);
-                self.load_version(None, &load)
+                self.load_version(None, &load).map(|value| (None, value))
             }
             Err(err) => Err(err),
         };
-        published.or_else(|err| match self.load_cached(&load) {
+        published.or_else(|err| match self.load_cached_with_version(&load) {
             Some(cached) => {
                 tracing::warn!("serving the cached {} archive: {err:#}", self.name);
                 cached
@@ -148,6 +216,7 @@ impl HttpArchiveClient {
         }
 
         let download = self.download(sidecar)?;
+        *self.lock_sha256_mismatches() = None;
         let value = TarZstIndexStorage::open(download.file.path())
             .and_then(|storage| load(&storage))
             .inspect_err(|_| {
@@ -164,6 +233,39 @@ impl HttpArchiveClient {
 
     fn lock_rejected(&self) -> std::sync::MutexGuard<'_, Option<IndexVersionSidecar>> {
         self.rejected.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn lock_sha256_mismatches(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<(IndexVersionSidecar, u32)>> {
+        self.sha256_mismatches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn record_sha256_mismatch(&self, sidecar: &IndexVersionSidecar) {
+        if sidecar.sha256.is_none() {
+            return;
+        }
+        let mut guard = self.lock_sha256_mismatches();
+        let count = match guard.as_mut() {
+            Some((prev, count)) if prev == sidecar => {
+                *count = count.saturating_add(1);
+                *count
+            }
+            _ => {
+                *guard = Some((sidecar.clone(), 1));
+                1
+            }
+        };
+        if count >= MAX_SHA256_MISMATCH_RETRIES {
+            tracing::error!(
+                "{} version {} failed sha256 verification {count} times; remembering as rejected until a newer version is published",
+                self.name,
+                sidecar.version
+            );
+            *self.lock_rejected() = Some(sidecar.clone());
+        }
     }
 
     fn download(&self, sidecar: Option<&IndexVersionSidecar>) -> Result<Download> {
@@ -195,7 +297,10 @@ impl HttpArchiveClient {
             .with_context(|| format!("write the download of {url}"))?;
         let sha256 = hex(&writer.hasher.finalize());
         if let Some(sidecar) = sidecar {
-            sidecar.verify_sha256(&sha256)?;
+            if let Err(err) = sidecar.verify_sha256(&sha256) {
+                self.record_sha256_mismatch(sidecar);
+                return Err(err);
+            }
         }
         Ok(Download { file, sha256 })
     }
@@ -249,20 +354,25 @@ impl HttpArchiveClient {
 
     /// `None` when there is no usable cache for this source.
     fn load_cached<T>(&self, load: impl Fn(&TarZstIndexStorage) -> Result<T>) -> Option<Result<T>> {
+        self.load_cached_with_version(load)
+            .map(|res| res.map(|(_, value)| value))
+    }
+
+    /// Like [`Self::load_cached`], also returning the cached sidecar version when recorded.
+    fn load_cached_with_version<T>(
+        &self,
+        load: impl Fn(&TarZstIndexStorage) -> Result<T>,
+    ) -> Option<Result<(Option<u64>, T)>> {
         let meta = self.cache_meta()?;
         let path = self.cached_archive_path(self.cache_dir.as_deref()?, &meta.sha256);
         if !path.is_file() {
             return None;
         }
+        let version = meta.sidecar.as_ref().map(|s| s.version);
         Some((|| {
-            let mut hasher = HashingWriter {
-                inner: io::sink(),
-                hasher: Sha256::new(),
-            };
-            io::copy(&mut File::open(&path)?, &mut hasher)?;
-            let actual = hex(&hasher.hasher.finalize());
+            let (storage, actual) = TarZstIndexStorage::open_with_sha256(&path)?;
             anyhow::ensure!(actual == meta.sha256, "{} is corrupted", path.display());
-            load(&TarZstIndexStorage::open(&path)?)
+            Ok((version, load(&storage)?))
         })())
     }
 
@@ -291,16 +401,33 @@ impl HttpArchiveClient {
 }
 
 fn get(url: &str, timeout: Duration) -> Result<Response> {
-    // One client per request: a blocking client must not be dropped on an async thread, which rules
-    // out keeping one in the shared state, and polls are too rare to benefit from a warm connection.
-    Client::builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(timeout)
-        .build()
-        .context("build http client")?
-        .get(url)
-        .send()
-        .with_context(|| format!("fetch {url}"))
+    let client = shared_http_client()?;
+    let mut last_err: Option<anyhow::Error> = None;
+    for attempt in 1..=MAX_HTTP_ATTEMPTS {
+        match client.get(url).timeout(timeout).send() {
+            Ok(response) => {
+                if attempt < MAX_HTTP_ATTEMPTS && is_retryable_status(response.status()) {
+                    tracing::warn!(
+                        "transient HTTP {} fetching {url} (attempt {attempt}/{MAX_HTTP_ATTEMPTS}); retrying",
+                        response.status()
+                    );
+                    std::thread::sleep(retry_backoff(attempt));
+                    continue;
+                }
+                return Ok(response);
+            }
+            Err(err) => {
+                if attempt < MAX_HTTP_ATTEMPTS {
+                    tracing::warn!(
+                        "transient error fetching {url} (attempt {attempt}/{MAX_HTTP_ATTEMPTS}): {err}; retrying"
+                    );
+                    std::thread::sleep(retry_backoff(attempt));
+                }
+                last_err = Some(anyhow::Error::new(err).context(format!("fetch {url}")));
+            }
+        }
+    }
+    Err(last_err.expect("at least one attempt ran"))
 }
 
 /// URL of `file_name` in the directory of `url`.
@@ -341,6 +468,7 @@ pub(crate) mod test_server {
         files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
         requests: Arc<Mutex<Vec<String>>>,
         down: Arc<Mutex<bool>>,
+        fail_next: Arc<Mutex<usize>>,
     }
 
     impl TestServer {
@@ -351,6 +479,7 @@ pub(crate) mod test_server {
                 files: Arc::default(),
                 requests: Arc::default(),
                 down: Arc::default(),
+                fail_next: Arc::default(),
             };
             let handler = server.clone();
             std::thread::spawn(move || {
@@ -370,6 +499,11 @@ pub(crate) mod test_server {
             *self.down.lock().unwrap() = down;
         }
 
+        /// Answer 503 to the next `count` requests, then serve normally.
+        pub(crate) fn fail_next_requests(&self, count: usize) {
+            *self.fail_next.lock().unwrap() = count;
+        }
+
         /// How many times `path` was requested.
         pub(crate) fn hits(&self, path: &str) -> usize {
             self.requests.lock().unwrap().iter().filter(|p| *p == path).count()
@@ -386,8 +520,19 @@ pub(crate) mod test_server {
             let path = request_line.split(' ').nth(1).unwrap_or_default().to_string();
             let file = self.files.lock().unwrap().get(&path).cloned();
             self.requests.lock().unwrap().push(path);
+            let transient_fail = {
+                let mut rem = self.fail_next.lock().unwrap();
+                if *rem > 0 {
+                    *rem -= 1;
+                    true
+                } else {
+                    false
+                }
+            };
             let (status, body) = match file {
-                _ if *self.down.lock().unwrap() => ("503 Service Unavailable", Vec::new()),
+                _ if *self.down.lock().unwrap() || transient_fail => {
+                    ("503 Service Unavailable", Vec::new())
+                }
                 Some(body) => ("200 OK", body),
                 None => ("404 Not Found", Vec::new()),
             };
@@ -553,5 +698,60 @@ mod tests {
 
         let other = TestServer::start();
         assert!(client(&other, Some(dir.path())).load_latest(load).is_err());
+    }
+
+    #[test]
+    fn fetch_version_rejects_oversized_body() {
+        let server = TestServer::start();
+        server.put(VERSION, vec![b'a'; MAX_VERSION_BODY_BYTES + 1]);
+        let client = client(&server, None);
+        let err = client.fetch_version().unwrap_err();
+        assert!(err.to_string().contains("exceeds"), "{err:#}");
+    }
+
+    #[test]
+    fn transient_503_retries_and_succeeds() {
+        let server = TestServer::start();
+        publish(&server, 10, "v10");
+        server.fail_next_requests(2);
+        let client = client(&server, None);
+        assert_eq!(client.fetch_version().unwrap().unwrap().version, 10);
+        assert_eq!(server.hits(VERSION), 3);
+    }
+
+    #[test]
+    fn repeated_sha256_mismatch_caps_retries_and_rejects_until_new_version() {
+        let server = TestServer::start();
+        publish(&server, 30, "v30");
+        let sidecar = client(&server, None).fetch_version().unwrap().unwrap();
+        server.put(
+            "/search/full_index-30.tar.zst",
+            pack(&[("content", b"tampered")]),
+        );
+
+        let c = client(&server, None);
+        for _ in 0..MAX_SHA256_MISMATCH_RETRIES {
+            let err = c.load_version(Some(&sidecar), load).unwrap_err();
+            assert!(err.to_string().contains("sha256 mismatch"), "{err:#}");
+        }
+        assert_eq!(
+            server.hits("/search/full_index-30.tar.zst"),
+            MAX_SHA256_MISMATCH_RETRIES as usize
+        );
+
+        // Next attempt is immediately rejected without hitting the remote archive again.
+        let err = c.load_version(Some(&sidecar), load).unwrap_err();
+        assert!(
+            err.to_string().contains("waiting for another version"),
+            "{err:#}"
+        );
+        assert_eq!(
+            server.hits("/search/full_index-30.tar.zst"),
+            MAX_SHA256_MISMATCH_RETRIES as usize
+        );
+
+        // A newer version clears the block and downloads cleanly.
+        publish(&server, 31, "v31");
+        assert_eq!(c.load_latest(load).unwrap(), "v31");
     }
 }

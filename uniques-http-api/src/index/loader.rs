@@ -35,8 +35,7 @@ pub use disk::DiskIndexStorage;
 pub use http::{load_app_state_from_http, load_index_from_http, HttpIndexClient};
 pub use nonunique::{load_nonunique_index, NonUniqueEffectLine, NonUniqueQueryIndex};
 pub use object_store::{
-    load_app_state_from_object_store, load_bundle_from_object_store, load_index_from_object_store,
-    ObjectStoreIndexClient,
+    load_app_state_from_object_store, load_index_from_object_store, ObjectStoreIndexClient,
 };
 pub use storage::IndexStorage;
 
@@ -1213,6 +1212,10 @@ pub struct LoadedIndexBundle {
     pub families: BTreeMap<i64, index_core::family_catalog::FamilyCatalogEntry>,
     /// `artist_credits.json`, `None` when the index has none (see [`resolve_artist_credits`]).
     pub artist_credits: Option<ArtistCreditsFile>,
+    /// Published base version from `version.json` when loaded from an HTTP or object-store source.
+    /// `None` for local `disk`/`archive` sources (or HTTP without `version.json`), which fall back
+    /// to `max(unique.built_at_secs, nonunique.built_at_secs)`.
+    pub published_base_version: Option<u64>,
 }
 
 impl LoadedIndexBundle {
@@ -1237,6 +1240,7 @@ pub fn load_bundle_from_storage(storage: &impl IndexStorage) -> Result<LoadedInd
         nonunique,
         families,
         artist_credits,
+        published_base_version: None,
     })
 }
 

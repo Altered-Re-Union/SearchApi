@@ -20,7 +20,7 @@ pub struct ObjectStoreIndexClient {
     prefix: ObjectPath,
     source_url: String,
     cached_etag: Arc<Mutex<Option<String>>>,
-    cached_version: Arc<Mutex<Option<u64>>>,
+    cached_sidecar: Arc<Mutex<Option<IndexVersionSidecar>>>,
 }
 
 impl ObjectStoreIndexClient {
@@ -45,7 +45,7 @@ impl ObjectStoreIndexClient {
             prefix,
             source_url: source_url.into(),
             cached_etag: Arc::new(Mutex::new(None)),
-            cached_version: Arc::new(Mutex::new(None)),
+            cached_sidecar: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -62,15 +62,7 @@ impl ObjectStoreIndexClient {
     }
 
     pub fn read_version_sync(&self) -> Result<u64> {
-        let fetch = self.fetch_version_sync()?;
-        if fetch.not_modified {
-            self.cached_version
-                .lock()
-                .expect("version cache lock")
-                .context("version sidecar not modified but no cached version")
-        } else {
-            Ok(fetch.sidecar.version)
-        }
+        Ok(self.fetch_version_sync()?.sidecar.version)
     }
 
     async fn fetch_version(&self) -> Result<VersionFetch> {
@@ -91,8 +83,8 @@ impl ObjectStoreIndexClient {
                 if let Ok(mut cached_etag) = self.cached_etag.lock() {
                     *cached_etag = etag;
                 }
-                if let Ok(mut cached_version) = self.cached_version.lock() {
-                    *cached_version = Some(sidecar.version);
+                if let Ok(mut cached_sidecar) = self.cached_sidecar.lock() {
+                    *cached_sidecar = Some(sidecar.clone());
                 }
 
                 Ok(VersionFetch {
@@ -101,15 +93,12 @@ impl ObjectStoreIndexClient {
                 })
             }
             Err(object_store::Error::NotModified { .. }) => Ok(VersionFetch {
-                sidecar: IndexVersionSidecar {
-                    version: self
-                        .cached_version
-                        .lock()
-                        .expect("version cache lock")
-                        .context("version sidecar not modified but no cached version")?,
-                    archive_object: self.expected_archive_object(),
-                    sha256: None,
-                },
+                sidecar: self
+                    .cached_sidecar
+                    .lock()
+                    .expect("sidecar cache lock")
+                    .clone()
+                    .context("version sidecar not modified but no cached sidecar")?,
                 not_modified: true,
             }),
             Err(error) => Err(error.into()),
@@ -169,13 +158,22 @@ pub fn load_uniques_index_from_object_store(client: &ObjectStoreIndexClient) -> 
     load_uniques_index_from(&storage)
 }
 
+pub fn load_bundle_from_object_store_for(
+    client: &ObjectStoreIndexClient,
+    sidecar: &IndexVersionSidecar,
+) -> Result<super::LoadedIndexBundle> {
+    let bytes = client.fetch_archive_bytes_sync(sidecar)?;
+    let storage = TarZstIndexStorage::from_bytes(&bytes, client.archive_source_label())?;
+    let mut bundle = super::load_bundle_from_storage(&storage)?;
+    bundle.published_base_version = Some(sidecar.version);
+    Ok(bundle)
+}
+
 pub fn load_bundle_from_object_store(
     client: &ObjectStoreIndexClient,
 ) -> Result<super::LoadedIndexBundle> {
     let fetch = client.fetch_version_sync()?;
-    let bytes = client.fetch_archive_bytes_sync(&fetch.sidecar)?;
-    let storage = TarZstIndexStorage::from_bytes(&bytes, client.archive_source_label())?;
-    super::load_bundle_from_storage(&storage)
+    load_bundle_from_object_store_for(client, &fetch.sidecar)
 }
 
 pub fn load_app_state_from_object_store(

@@ -1,12 +1,14 @@
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Cursor, Read};
+use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
+use sha2::{Digest, Sha256};
 use tar::Archive;
 
+use super::sidecar::hex;
 use super::storage::IndexStorage;
 
 pub struct TarZstIndexStorage {
@@ -20,6 +22,24 @@ impl TarZstIndexStorage {
         let file = File::open(&source_label)
             .with_context(|| format!("open archive {}", source_label.display()))?;
         Self::open_from_reader(file, source_label)
+    }
+
+    /// Open a `.tar.zst` archive on disk while computing the SHA-256 of its compressed bytes in a
+    /// single pass, avoiding reading a large cached archive twice on startup.
+    pub fn open_with_sha256(path: &Path) -> Result<(Self, String)> {
+        let source_label = path.to_path_buf();
+        let file = File::open(&source_label)
+            .with_context(|| format!("open archive {}", source_label.display()))?;
+        let mut reader = HashingReader {
+            inner: file,
+            hasher: Sha256::new(),
+        };
+        let storage = Self::open_from_reader(&mut reader, source_label)?;
+        // Drain any trailing bytes after the zstd stream so the digest covers the entire file.
+        io::copy(&mut reader, &mut io::sink())
+            .with_context(|| format!("finish hashing {}", path.display()))?;
+        let sha256 = hex(&reader.hasher.finalize());
+        Ok((storage, sha256))
     }
 
     pub fn from_bytes(bytes: &[u8], source_label: impl Into<PathBuf>) -> Result<Self> {
@@ -202,6 +222,19 @@ impl IndexStorage for TarZstIndexStorage {
             .lock()
             .expect("archive entries mutex poisoned")
             .contains_key(relative_path)
+    }
+}
+
+struct HashingReader<R> {
+    inner: R,
+    hasher: Sha256,
+}
+
+impl<R: Read> Read for HashingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.hasher.update(&buf[..n]);
+        Ok(n)
     }
 }
 

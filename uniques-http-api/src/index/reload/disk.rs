@@ -11,7 +11,7 @@ use crate::index::loader::{
     ArchiveVersionInfo, LoadedIndexBundle,
 };
 
-use super::source::IndexSource;
+use super::source::{IndexSource, IndexVersionToken};
 
 #[derive(Clone, Copy)]
 struct CachedArchiveVersion {
@@ -44,7 +44,7 @@ impl DiskIndexSource {
 }
 
 impl IndexSource for DiskIndexSource {
-    fn read_version(&self) -> Result<u64> {
+    fn read_version(&self) -> Result<IndexVersionToken> {
         // For compressed `.tar.zst` archives, check file metadata before streaming up to `manifest.json`
         // so unchanged polls avoid decompressing hundreds of MBs on every reload tick.
         if let Ok(meta) = fs::metadata(&self.index_dir) {
@@ -73,16 +73,18 @@ impl IndexSource for DiskIndexSource {
                 if !info.has_embedded_nonunique {
                     if let Some(parent_dir) = self.index_dir.parent().filter(|p| p.is_dir()) {
                         let sibling_nu = read_optional_nonunique_version_from_dir(parent_dir)?;
-                        return Ok(info.built_at_secs.max(sibling_nu));
+                        return Ok(IndexVersionToken::Local(info.built_at_secs.max(sibling_nu)));
                     }
                 }
-                return Ok(info.built_at_secs);
+                return Ok(IndexVersionToken::Local(info.built_at_secs));
             }
         }
-        read_effective_version_from_local_path(&self.index_dir)
+        Ok(IndexVersionToken::Local(
+            read_effective_version_from_local_path(&self.index_dir)?,
+        ))
     }
 
-    fn load_bundle(&self) -> Result<LoadedIndexBundle> {
+    fn load_bundle(&self, _version: &IndexVersionToken) -> Result<LoadedIndexBundle> {
         load_bundle_from_local_path(&self.index_dir)
     }
 }
@@ -115,9 +117,9 @@ mod tests {
         }
 
         let src = DiskIndexSource::new(&archive_path);
-        assert_eq!(src.read_version().unwrap(), 12345);
+        assert_eq!(src.read_version().unwrap().version(), 12345);
         // Second call hits metadata cache without re-opening archive contents.
-        assert_eq!(src.read_version().unwrap(), 12345);
+        assert_eq!(src.read_version().unwrap().version(), 12345);
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -151,7 +153,7 @@ mod tests {
         write_test_archive(&archive_path, &[("manifest.json", m_100)]);
 
         let src = DiskIndexSource::new(&archive_path);
-        assert_eq!(src.read_version().unwrap(), 100);
+        assert_eq!(src.read_version().unwrap().version(), 100);
 
         // Adding a newer sibling nonunique/manifest.json bumps effective version even while the
         // `.tar.zst` archive metadata stays cached unchanged.
@@ -162,7 +164,7 @@ mod tests {
             r#"{"version":1,"set":"TEST","built_at_secs":250,"card_count":0,"source_sets":[]}"#,
         )
         .unwrap();
-        assert_eq!(src.read_version().unwrap(), 250);
+        assert_eq!(src.read_version().unwrap().version(), 250);
 
         // Replacing the archive with embedded nonunique ignores the sibling (matching loader).
         let nu_embedded = br#"{"version":1,"set":"TEST","built_at_secs":180,"card_count":0,"source_sets":["CORE"]}"#;
@@ -173,12 +175,12 @@ mod tests {
                 ("nonunique/manifest.json", nu_embedded),
             ],
         );
-        assert_eq!(src.read_version().unwrap(), 180);
+        assert_eq!(src.read_version().unwrap().version(), 180);
 
         // Directory index mode also returns max(unique, nonunique).
         fs::write(dir.join("manifest.json"), m_100).unwrap();
         let dir_src = DiskIndexSource::new(&dir);
-        assert_eq!(dir_src.read_version().unwrap(), 250);
+        assert_eq!(dir_src.read_version().unwrap().version(), 250);
 
         // Cache guard must never match when `modified` is `None`.
         let cached = CachedArchiveVersion {
