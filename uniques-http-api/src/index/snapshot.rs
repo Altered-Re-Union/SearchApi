@@ -173,11 +173,7 @@ impl QuerySnapshot {
         if let Some(nu) = nonunique.as_deref() {
             for (sub_ref, locs) in &nu.subtypes_i18n {
                 let entry = subtype_names.entry(sub_ref.clone()).or_default();
-                for (loc, name) in locs {
-                    if !name.is_empty() {
-                        entry.insert(loc.clone(), name.clone());
-                    }
-                }
+                crate::index::overlay::merge_non_empty_names(entry, locs);
             }
         }
         let subtype_names = Arc::new(subtype_names);

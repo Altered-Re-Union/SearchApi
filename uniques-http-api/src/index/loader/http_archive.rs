@@ -128,19 +128,7 @@ impl HttpArchiveClient {
         let response = response
             .error_for_status()
             .with_context(|| format!("fetch {url}"))?;
-        if let Some(len) = response.content_length() {
-            if len > MAX_VERSION_BODY_BYTES as u64 {
-                bail!("version sidecar {url} exceeds {MAX_VERSION_BODY_BYTES} bytes ({len} bytes)");
-            }
-        }
-        let mut body = Vec::new();
-        response
-            .take((MAX_VERSION_BODY_BYTES as u64) + 1)
-            .read_to_end(&mut body)
-            .with_context(|| format!("read {url}"))?;
-        if body.len() > MAX_VERSION_BODY_BYTES {
-            bail!("version sidecar {url} exceeds {MAX_VERSION_BODY_BYTES} bytes");
-        }
+        let body = read_bounded_body(response, url, MAX_VERSION_BODY_BYTES)?;
         serde_json::from_slice(&body)
             .map(Some)
             .with_context(|| format!("parse {url}"))
@@ -197,15 +185,18 @@ impl HttpArchiveClient {
                 .transpose()
         });
         published.or_else(|err| {
-            let cached_version = self
-                .cache_meta()
-                .and_then(|meta| meta.sidecar)
-                .map(|sidecar| sidecar.version)
-                .filter(|&version| version > current);
-            let Some(version) = cached_version else {
+            let Some(meta) = self.cache_meta() else {
                 return Err(err);
             };
-            let Some(Ok(value)) = self.load_cached(&load) else {
+            let Some(version) = meta
+                .sidecar
+                .as_ref()
+                .map(|s| s.version)
+                .filter(|&v| v > current)
+            else {
+                return Err(err);
+            };
+            let Some(Ok((_, value))) = self.load_cached_entry(&meta, &load) else {
                 return Err(err);
             };
             tracing::warn!("using the cached {} archive: {err:#}", self.name);
@@ -219,21 +210,21 @@ impl HttpArchiveClient {
         sidecar: Option<&IndexVersionSidecar>,
         load: impl Fn(&TarZstIndexStorage) -> Result<T>,
     ) -> Result<T> {
-        let is_cached = sidecar.is_some_and(|published| {
-            self.cache_meta().is_some_and(|meta| {
-                meta.sidecar.as_ref() == Some(published)
-            })
-        });
-        if is_cached {
-            match self.load_cached(&load) {
-                Some(Ok(value)) => {
-                    tracing::info!("{} archive unchanged, loaded from the cache", self.name);
-                    return Ok(value);
+        if let Some(published) = sidecar {
+            if let Some(meta) = self
+                .cache_meta()
+                .filter(|meta| meta.sidecar.as_ref() == Some(published))
+            {
+                match self.load_cached_entry(&meta, &load) {
+                    Some(Ok((_, value))) => {
+                        tracing::info!("{} archive unchanged, loaded from the cache", self.name);
+                        return Ok(value);
+                    }
+                    Some(Err(err)) => {
+                        tracing::warn!("cached {} archive is unusable: {err:#}", self.name);
+                    }
+                    None => {}
                 }
-                Some(Err(err)) => {
-                    tracing::warn!("cached {} archive is unusable: {err:#}", self.name);
-                }
-                None => {}
             }
         }
 
@@ -382,18 +373,22 @@ impl HttpArchiveClient {
         }
     }
 
-    /// `None` when there is no usable cache for this source.
-    fn load_cached<T>(&self, load: impl Fn(&TarZstIndexStorage) -> Result<T>) -> Option<Result<T>> {
-        self.load_cached_with_version(load)
-            .map(|res| res.map(|(_, value)| value))
-    }
-
-    /// Like [`Self::load_cached`], also returning the cached sidecar version when recorded.
+    /// `None` when there is no cached archive on disk matching `meta`.
     fn load_cached_with_version<T>(
         &self,
         load: impl Fn(&TarZstIndexStorage) -> Result<T>,
     ) -> Option<Result<(Option<u64>, T)>> {
         let meta = self.cache_meta()?;
+        self.load_cached_entry(&meta, load)
+    }
+
+    /// Open and verify the cached archive described by an already-read `meta` (avoiding redundant
+    /// reads of `<name>.cache.json`).
+    fn load_cached_entry<T>(
+        &self,
+        meta: &CacheMeta,
+        load: impl Fn(&TarZstIndexStorage) -> Result<T>,
+    ) -> Option<Result<(Option<u64>, T)>> {
         let path = self.cached_archive_path(self.cache_dir.as_deref()?, &meta.sha256);
         if !path.is_file() {
             return None;
@@ -430,37 +425,46 @@ impl HttpArchiveClient {
     }
 }
 
-fn get(url: &str, timeout: Duration) -> Result<Response> {
-    let client = shared_http_client()?;
-    let mut last_err: Option<anyhow::Error> = None;
-    for attempt in 1..=MAX_HTTP_ATTEMPTS {
-        match client.get(url).timeout(timeout).send() {
-            Ok(response) => {
-                if attempt < MAX_HTTP_ATTEMPTS && is_retryable_status(response.status()) {
-                    tracing::warn!(
-                        "transient HTTP {} fetching {url} (attempt {attempt}/{MAX_HTTP_ATTEMPTS}); retrying",
-                        response.status()
-                    );
-                    std::thread::sleep(retry_backoff(attempt));
-                    continue;
-                }
-                return Ok(response);
-            }
-            Err(err) => {
-                if attempt < MAX_HTTP_ATTEMPTS {
-                    tracing::warn!(
-                        "transient error fetching {url} (attempt {attempt}/{MAX_HTTP_ATTEMPTS}): {err}; retrying"
-                    );
-                    std::thread::sleep(retry_backoff(attempt));
-                }
-                last_err = Some(anyhow::Error::new(err).context(format!("fetch {url}")));
-            }
+fn read_bounded_body(response: Response, url: &str, max_bytes: usize) -> Result<Vec<u8>> {
+    if let Some(len) = response.content_length() {
+        if len > max_bytes as u64 {
+            bail!("version sidecar {url} exceeds {max_bytes} bytes ({len} bytes)");
         }
     }
-    Err(last_err.expect("at least one attempt ran"))
+    let mut body = Vec::new();
+    response
+        .take((max_bytes as u64) + 1)
+        .read_to_end(&mut body)
+        .with_context(|| format!("read {url}"))?;
+    if body.len() > max_bytes {
+        bail!("version sidecar {url} exceeds {max_bytes} bytes");
+    }
+    Ok(body)
+}
+
+fn get(url: &str, timeout: Duration) -> Result<Response> {
+    let client = shared_http_client()?;
+    let mut attempt = 1;
+    loop {
+        let retry_reason = match client.get(url).timeout(timeout).send() {
+            Ok(response) if attempt < MAX_HTTP_ATTEMPTS && is_retryable_status(response.status()) => {
+                format!("HTTP {}", response.status())
+            }
+            Ok(response) => return Ok(response),
+            Err(err) if attempt < MAX_HTTP_ATTEMPTS => err.to_string(),
+            Err(err) => return Err(anyhow::Error::new(err).context(format!("fetch {url}"))),
+        };
+        tracing::warn!(
+            "transient error fetching {url} (attempt {attempt}/{MAX_HTTP_ATTEMPTS}): {retry_reason}; retrying"
+        );
+        std::thread::sleep(retry_backoff(attempt));
+        attempt += 1;
+    }
 }
 
 /// URL of `file_name` in the directory of `url`.
+///
+/// Callers pass a validated HTTP(S) URL whose path names an object file (not a trailing `/`).
 pub(crate) fn sibling_url(url: &str, file_name: &str) -> String {
     let path_end = url.find(['?', '#']).unwrap_or(url.len());
     let dir_end = url[..path_end].rfind('/').map_or(0, |slash| slash + 1);

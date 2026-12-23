@@ -269,6 +269,7 @@ impl Settings {
         if url.is_empty() {
             bail!("index.http.url must be set when index.source = http");
         }
+        validate_http_archive_url("index.http.url", url)?;
         Ok(url)
     }
 }
@@ -346,6 +347,10 @@ fn validate_settings(settings: &Settings) -> Result<()> {
             settings.index_path()?;
         }
     }
+    let overlay_url = settings.index.overlay.url.trim();
+    if !overlay_url.is_empty() {
+        validate_http_archive_url("index.overlay.url", overlay_url)?;
+    }
     validate_reload(&settings.index.reload)?;
     if let Some(formats) = &settings.formats {
         if formats.reload_interval_secs > 0 && !formats.is_enabled() {
@@ -357,6 +362,20 @@ fn validate_settings(settings: &Settings) -> Result<()> {
     validate_http(&settings.http)?;
     validate_collections(&settings.collections)?;
     validate_cards(&settings.cards)?;
+    Ok(())
+}
+
+/// Validate an HTTP(S) archive URL whose final path segment names the object file, so
+/// `sibling_url` resolves adjacent sidecars cleanly instead of silently misbehaving.
+fn validate_http_archive_url(field: &str, raw: &str) -> Result<()> {
+    let parsed =
+        url::Url::parse(raw).with_context(|| format!("invalid URL in {field}: {raw:?}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        bail!("invalid {field} {raw:?}: expected http:// or https:// URL with host");
+    }
+    if parsed.path().is_empty() || parsed.path().ends_with('/') {
+        bail!("invalid {field} {raw:?}: URL path must end with an archive file name (not '/')");
+    }
     Ok(())
 }
 
@@ -690,6 +709,58 @@ mod tests {
         assert_eq!(settings.index.http.cache_dir(), None);
         settings.index.http.cache_dir = " /cache ".to_string();
         assert_eq!(settings.index.http.cache_dir(), Some(PathBuf::from("/cache")));
+    }
+
+    #[test]
+    fn http_and_overlay_urls_are_validated() {
+        for good in [
+            "https://example.com/full_index.tar.zst",
+            "http://127.0.0.1:8080/search/nonunique.tar.zst?token=abc#frag",
+        ] {
+            validate_http_archive_url("index.http.url", good)
+                .unwrap_or_else(|e| panic!("expected {good:?} to be valid: {e:#}"));
+        }
+
+        for bad in [
+            "not-a-url",
+            "ftp://example.com/full_index.tar.zst",
+            "http:///full_index.tar.zst",
+            "https://example.com",
+            "https://example.com/",
+            "https://example.com/search/",
+        ] {
+            let err = validate_http_archive_url("index.http.url", bad).unwrap_err();
+            assert!(
+                err.to_string().contains("index.http.url"),
+                "error for {bad:?} should mention field name: {err:#}"
+            );
+        }
+
+        let toml = r#"
+            [server]
+            port = 3000
+
+            [index]
+            source = "disk"
+            path = "./index"
+
+            [index.overlay]
+            url = "https://example.com/search/"
+
+            [index.reload]
+            enabled = false
+        "#;
+        let settings: Settings = config::Config::builder()
+            .add_source(config::File::from_str(toml, config::FileFormat::Toml))
+            .build()
+            .unwrap()
+            .try_deserialize()
+            .unwrap();
+        let err = validate_settings(&settings).unwrap_err();
+        assert!(
+            err.to_string().contains("index.overlay.url"),
+            "error should mention index.overlay.url: {err:#}"
+        );
     }
 
     #[test]

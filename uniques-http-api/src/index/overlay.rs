@@ -54,6 +54,25 @@ impl IndexOverlay {
     }
 }
 
+/// Merge non-empty localized display names from `fresh` into `target`.
+pub(crate) fn merge_non_empty_names(
+    target: &mut BTreeMap<String, String>,
+    fresh: &BTreeMap<String, String>,
+) {
+    for (loc, name) in fresh {
+        if !name.is_empty() {
+            target.insert(loc.clone(), name.clone());
+        }
+    }
+}
+
+struct UpdatedEffectTexts {
+    idgd_catalog: index_core::idgd_catalog::IdGdCatalog,
+    keyword_bitmaps: BTreeMap<String, RoaringBitmap>,
+    effects_body: Arc<bytes::Bytes>,
+    changed: bool,
+}
+
 impl UniquesIndex {
     /// Build a new [`UniquesIndex`] sharing [`UniquesCore`] with `self` and applying `overlay`
     /// without deep-cloning fields that the overlay immediately overwrites.
@@ -62,14 +81,19 @@ impl UniquesIndex {
         overlay: &IndexOverlay,
         artist_credits: Arc<ArtistCredits>,
     ) -> Result<Self> {
-        let (idgd_catalog, keyword_bitmaps, effects_body, texts_changed) = match &overlay.texts {
+        let UpdatedEffectTexts {
+            idgd_catalog,
+            keyword_bitmaps,
+            effects_body,
+            changed: texts_changed,
+        } = match &overlay.texts {
             Some(texts) => self.updated_effect_texts(texts)?,
-            None => (
-                self.idgd_catalog.clone(),
-                self.keyword_bitmaps.clone(),
-                Arc::clone(&self.effects_body),
-                false,
-            ),
+            None => UpdatedEffectTexts {
+                idgd_catalog: self.idgd_catalog.clone(),
+                keyword_bitmaps: self.keyword_bitmaps.clone(),
+                effects_body: Arc::clone(&self.effects_body),
+                changed: false,
+            },
         };
 
         let incoming_keywords = &overlay.nonunique.keywords_i18n;
@@ -134,18 +158,8 @@ impl UniquesIndex {
         })
     }
 
-    /// Apply updated effect texts; returns `(idgd_catalog, keyword_bitmaps, effects_body, changed)`
-    /// without cloning `keyword_bitmaps` when texts change.
-    #[allow(clippy::type_complexity)]
-    fn updated_effect_texts(
-        &self,
-        texts: &IdGdTextsOverlay,
-    ) -> Result<(
-        index_core::idgd_catalog::IdGdCatalog,
-        BTreeMap<String, RoaringBitmap>,
-        Arc<bytes::Bytes>,
-        bool,
-    )> {
+    /// Apply updated effect texts without cloning `keyword_bitmaps` when texts change.
+    fn updated_effect_texts(&self, texts: &IdGdTextsOverlay) -> Result<UpdatedEffectTexts> {
         let by_id: HashMap<u32, _> = texts.entries.iter().map(|e| (e.id_gd, e)).collect();
         let mut idgd_catalog = self.idgd_catalog.clone();
         let mut changed = false;
@@ -171,14 +185,19 @@ impl UniquesIndex {
             );
             let effects = build_effects_list(&idgd_catalog);
             let effects_body = Arc::new(serialize_effects_list(&effects)?);
-            Ok((idgd_catalog, keyword_bitmaps, effects_body, true))
-        } else {
-            Ok((
+            Ok(UpdatedEffectTexts {
                 idgd_catalog,
-                self.keyword_bitmaps.clone(),
-                Arc::clone(&self.effects_body),
-                false,
-            ))
+                keyword_bitmaps,
+                effects_body,
+                changed: true,
+            })
+        } else {
+            Ok(UpdatedEffectTexts {
+                idgd_catalog,
+                keyword_bitmaps: self.keyword_bitmaps.clone(),
+                effects_body: Arc::clone(&self.effects_body),
+                changed: false,
+            })
         }
     }
 
@@ -220,11 +239,7 @@ impl UniquesIndex {
                                 .map(|p| p.name.clone())
                                 .unwrap_or_default();
                             if let Some(fresh) = subtype_names.get(reference) {
-                                for (loc, name) in fresh {
-                                    if !name.is_empty() {
-                                        merged.insert(loc.clone(), name.clone());
-                                    }
-                                }
+                                merge_non_empty_names(&mut merged, fresh);
                             }
                             if merged.is_empty() {
                                 merged.insert("en_US".to_string(), reference.clone());
@@ -241,11 +256,7 @@ impl UniquesIndex {
             if !replaced_subtypes && !subtype_names.is_empty() {
                 for sub in &mut entry.card_sub_types {
                     if let Some(fresh) = subtype_names.get(&sub.reference) {
-                        for (loc, name) in fresh {
-                            if !name.is_empty() {
-                                sub.name.insert(loc.clone(), name.clone());
-                            }
-                        }
+                        merge_non_empty_names(&mut sub.name, fresh);
                     }
                 }
             }
@@ -263,11 +274,11 @@ fn resolve_exact_unique_ref(lookup: &FamilyLookupIndex, parsed: &ParsedCardPath)
         Err(FamilyResolveError::NotFound) => {}
     }
     let num: u32 = parsed.family_number.parse().ok()?;
+    let mut alt = parsed.clone();
     for candidate in [format!("{num:02}"), format!("{num}"), format!("{num:03}")] {
         if candidate == parsed.family_number {
             continue;
         }
-        let mut alt = parsed.clone();
         alt.family_number = candidate;
         if let Ok(bit) = lookup.resolve(&alt) {
             return Some(bit);
@@ -276,21 +287,22 @@ fn resolve_exact_unique_ref(lookup: &FamilyLookupIndex, parsed: &ParsedCardPath)
     None
 }
 
-/// Parse a Unique family ban/suspension entry:
+/// Parse a normalized (uppercase) Unique family ban/suspension entry:
 /// - `<FAC>_<NUM>` or `<FAC>_<NUM>_U` -> `("ALT", FAC, num)` (scoped to official `ALT_` cards so
 ///   official banlists never silently ban `FAN_` cards)
 /// - `ALT_<FAC>_<NUM>` or `ALT_<FAC>_<NUM>_U` -> `("ALT", FAC, num)`
 /// - `FAN_<FAC>_<NUM>` or `FAN_<FAC>_<NUM>_U` -> `("FAN", FAC, num)`
 fn parse_unique_family_entry(norm: &str) -> Option<(&str, &str, u32)> {
-    let parts: Vec<&str> = norm.split('_').collect();
-    let (prefix, rest) = match parts.first().copied() {
-        Some("ALT") => ("ALT", &parts[1..]),
-        Some("FAN") => ("FAN", &parts[1..]),
-        _ => ("ALT", &parts[..]),
+    let (prefix, rest) = if let Some(rest) = norm.strip_prefix("ALT_") {
+        ("ALT", rest)
+    } else if let Some(rest) = norm.strip_prefix("FAN_") {
+        ("FAN", rest)
+    } else {
+        ("ALT", norm)
     };
-    let (fac, num_str) = match rest {
-        [fac, num] => (*fac, *num),
-        [fac, num, "U"] => (*fac, *num),
+    let mut parts = rest.split('_');
+    let (fac, num_str) = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(fac), Some(num), None | Some("U"), None) => (fac, num),
         _ => return None,
     };
     if fac.len() != 2 || !fac.bytes().all(|b| b.is_ascii_alphabetic()) {
@@ -303,11 +315,12 @@ fn parse_unique_family_entry(norm: &str) -> Option<(&str, &str, u32)> {
     Some((prefix, fac, num))
 }
 
-/// Cards designated by banlist entries: a Unique reference, or every Unique of a family
-/// (`AX_01`, `AX_01_U`, `ALT_AX_01`, `FAN_AX_01`, `FAN_AX_01_U`), in all the sets that print it.
+/// Resolve status bitmap entries: either an exact Unique reference or every Unique of a family
+/// (`AX_01`, `AX_01_U`, `ALT_AX_01`, `FAN_AX_01`, `FAN_AX_01_U`) across all sets printing it.
+///
 /// Unprefixed family entries apply only to `ALT_` families so official bans never match `FAN_`
-/// cards. Entries are normalized (uppercase + leading zeros) and resolved in O(1) via
-/// [`FamilyLookupIndex`]. Other entries (non-unique cards) are ignored.
+/// cards. Returned bits represent raw family spans; callers intersect with `present_cards`.
+/// Non-unique entries are ignored.
 fn resolve_status_entries(lookup: &FamilyLookupIndex, entries: &[String]) -> RoaringBitmap {
     let mut bitmap = RoaringBitmap::new();
     for raw in entries {
@@ -435,10 +448,19 @@ mod tests {
             RoaringBitmap::from_iter([2])
         );
 
-        // Non-unique entries are ignored.
+        // Non-unique and malformed entries are ignored.
         assert!(resolve_status_entries(
             &lookup,
-            &["AX_01_C".into(), "ALT_CORE_B_AX_01_C".into(), "FAN_RUA1_B_AX_01_C".into()]
+            &[
+                "AX_01_C".into(),
+                "ALT_CORE_B_AX_01_C".into(),
+                "FAN_RUA1_B_AX_01_C".into(),
+                "ALT_".into(),
+                "ALT_ALT_01".into(),
+                "AX_01_".into(),
+                "AX_01_U_".into(),
+                "AX_01_U_1".into(),
+            ]
         )
         .is_empty());
     }
