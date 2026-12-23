@@ -10,7 +10,14 @@ use uniques_http_api::{
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Env files first, so that a RUST_LOG set in .env.local applies.
     load_env();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
     let settings = Arc::new(load_settings()?);
 
     let (app_state, reload_source) = load_app_state_and_reload_source(&settings)?;
@@ -45,7 +52,7 @@ async fn main() -> anyhow::Result<()> {
     let router = app(server);
     let addr = format!("0.0.0.0:{}", settings.server.port);
     let listener = TcpListener::bind(&addr).await?;
-    println!("Server started successfully at {addr}");
+    tracing::info!("Server started successfully at {addr}");
     axum::serve(listener, router).await?;
     Ok(())
 }

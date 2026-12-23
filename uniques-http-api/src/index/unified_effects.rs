@@ -259,7 +259,7 @@ impl UnifiedEffectIndex {
                 let unified_body = match serialize_effects_list(&unified_list) {
                     Ok(bytes) => Arc::new(bytes),
                     Err(e) => {
-                        eprintln!(
+                        tracing::warn!(
                             "failed to serialize unified effects list: {e:#}; falling back to uniques"
                         );
                         Arc::clone(unique.effects_body())
@@ -273,7 +273,7 @@ impl UnifiedEffectIndex {
                 let nu_body = match serialize_effects_list(&nu_list) {
                     Ok(bytes) => Arc::new(bytes),
                     Err(e) => {
-                        eprintln!("failed to serialize nonunique effects list: {e:#}");
+                        tracing::warn!("failed to serialize nonunique effects list: {e:#}");
                         empty_nu_body()
                     }
                 };

@@ -121,7 +121,7 @@ fn respond_effects_filtered(
 
     let (part, region) = parse_editing(editing)?;
 
-    let req = parse_search_request(&params, &snapshot, formats_enabled)?;
+    let req = parse_search_request(params, &snapshot, formats_enabled)?;
 
     // Co-constraints = the edited group's other two boxes (the edited part is ignored).
     let ((co1, co2), min_matches) = match region {
@@ -131,7 +131,7 @@ fn respond_effects_filtered(
             let min_m = match slot {
                 Some(s) => s.match_count.max(1) as usize,
                 None if params.contains_key(&mc_key) => {
-                    parse_match_count_with_max(&params, &mc_key, snapshot.effects.max_main_lines())?
+                    parse_match_count_with_max(params, &mc_key, snapshot.effects.max_main_lines())?
                         .max(1) as usize
                 }
                 None => 1,

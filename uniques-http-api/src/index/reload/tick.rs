@@ -16,7 +16,7 @@ pub(super) async fn reload_tick(
         return Ok(());
     }
 
-    eprintln!(
+    tracing::info!(
         "index hot-reload starting: version {current} -> {remote_version} (loading index...)"
     );
     let started = std::time::Instant::now();
@@ -40,13 +40,13 @@ pub(super) async fn reload_tick(
 
     match state.commit_assembled_if_newer(snapshot) {
         Some((old_secs, new_secs)) => {
-            eprintln!(
+            tracing::info!(
                 "index hot-reloaded: version {old_secs} -> {new_secs} (loaded in {:.2}s)",
                 elapsed.as_secs_f64()
             );
         }
         None => {
-            eprintln!(
+            tracing::info!(
                 "index hot-reload skipped after load: version still {current} (loaded in {:.2}s, another swap won)",
                 elapsed.as_secs_f64()
             );

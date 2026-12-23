@@ -50,7 +50,7 @@ pub fn spawn_hot_reload(
         loop {
             interval.tick().await;
             if let Err(e) = tick::reload_tick(&state, &settings, &source).await {
-                eprintln!("index hot-reload tick failed: {e:#}");
+                tracing::error!("index hot-reload tick failed: {e:#}");
             }
         }
     });

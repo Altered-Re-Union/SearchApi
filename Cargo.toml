@@ -5,9 +5,17 @@ resolver = "2"
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100"
 
 [workspace.dependencies]
 anyhow = "1"
 roaring = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[workspace.lints.clippy]
+# Style lints that would only reshuffle existing code; everything else is denied in CI.
+collapsible_if = "allow"
+collapsible_match = "allow"
+items_after_test_module = "allow"
+too_many_arguments = "allow"

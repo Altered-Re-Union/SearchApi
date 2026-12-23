@@ -151,7 +151,7 @@ impl ObjectStoreIndexClient {
     fn archive_object_path(&self, sidecar: &IndexVersionSidecar) -> Result<ObjectPath> {
         let expected = self.expected_archive_object();
         if sidecar.archive_object != expected {
-            eprintln!(
+            tracing::info!(
                 "note: version.json archive_object={} differs from expected {}; using expected path",
                 sidecar.archive_object, expected
             );

@@ -743,7 +743,7 @@ pub fn build_cost_relation_bitmaps(
 /// excluding unindexed / gap slots inside family spans.
 pub fn build_present_cards(cards: &[u8]) -> RoaringBitmap {
     let mut present = RoaringBitmap::new();
-    for (idx, rec) in cards.chunks_exact(RECORD_SIZE).enumerate() {
+    for (idx, rec) in cards.as_chunks::<RECORD_SIZE>().0.iter().enumerate() {
         if rec.iter().any(|&b| b != 0) {
             present.insert(idx as u32);
         }
@@ -765,7 +765,7 @@ pub fn build_no_effect_bitmap(
     for bm in id_gd_per_line.values() {
         has_effect |= bm;
     }
-    for (idx, rec) in cards.chunks_exact(RECORD_SIZE).enumerate() {
+    for (idx, rec) in cards.as_chunks::<RECORD_SIZE>().0.iter().enumerate() {
         if rec.len() > 6 && rec[6..].iter().any(|&b| b != 0) {
             has_effect.insert(idx as u32);
         }
@@ -930,7 +930,7 @@ pub fn read_effective_version_from_local_path(path: &Path) -> Result<u64> {
 pub fn load_uniques_index_from(storage: &impl IndexStorage) -> Result<UniquesIndex> {
     let index_dir = storage.source_path().to_path_buf();
 
-    eprintln!("loading index from {}", index_dir.display());
+    tracing::info!("loading index from {}", index_dir.display());
 
     let manifest: IndexManifest = read_json(storage, "manifest.json")?;
     if manifest.version != UNIQUE_INDEX_VERSION {
@@ -943,8 +943,8 @@ pub fn load_uniques_index_from(storage: &impl IndexStorage) -> Result<UniquesInd
     }
 
     let catalog: Catalog = read_json(storage, "catalog.json").with_context(|| "load catalog.json")?;
-    eprintln!(
-        "  catalog: {} families, total_bit_span={}",
+    tracing::debug!(
+        "catalog: {} families, total_bit_span={}",
         catalog.families.len(),
         catalog.total_bit_span
     );
@@ -964,36 +964,36 @@ pub fn load_uniques_index_from(storage: &impl IndexStorage) -> Result<UniquesInd
             cards.len()
         );
     }
-    eprintln!("  cards.bin: {} bytes", cards.len());
+    tracing::debug!("cards.bin: {} bytes", cards.len());
 
     let id_gd_whole = load_id_gd_whole(storage, &idgd_catalog)?;
-    eprintln!("  id_gd whole-card bitmaps: {}", id_gd_whole.len());
+    tracing::debug!("id_gd whole-card bitmaps: {}", id_gd_whole.len());
 
     let id_gd_per_line = load_id_gd_per_line(storage, &idgd_catalog)?;
-    eprintln!("  id_gd per-line bitmaps: {}", id_gd_per_line.len());
+    tracing::debug!("id_gd per-line bitmaps: {}", id_gd_per_line.len());
 
     let stats = load_stats(storage, &stats_summary)?;
-    eprintln!("  stats field groups: {}", stats.len());
+    tracing::debug!("stats field groups: {}", stats.len());
 
     let factions = load_factions(storage, &factions_summary)?;
-    eprintln!("  faction bitmaps: {}", factions.len());
+    tracing::debug!("faction bitmaps: {}", factions.len());
 
     let set_bitmaps = build_set_bitmaps(&catalog);
     let subtype_bitmaps = build_subtype_bitmaps(&catalog);
-    eprintln!("  subtype bitmaps: {} subtypes", subtype_bitmaps.len());
+    tracing::debug!("subtype bitmaps: {} subtypes", subtype_bitmaps.len());
 
     let banned = load_status_flag(storage, "status/banned.roar")?;
     let errated = load_status_flag(storage, "status/errated.roar")?;
     let suspended = load_status_flag(storage, "status/suspended.roar")?;
-    eprintln!(
-        "  status flags: banned={} errated={} suspended={}",
+    tracing::debug!(
+        "status flags: banned={} errated={} suspended={}",
         banned.len(),
         errated.len(),
         suspended.len()
     );
 
-    eprintln!(
-        "  set bitmaps: {} sets{}",
+    tracing::debug!(
+        "set bitmaps: {} sets{}",
         set_bitmaps.by_set.len(),
         if set_bitmaps.core_and_coreks.is_some() {
             ", CORE+COREKS combined"
@@ -1003,20 +1003,20 @@ pub fn load_uniques_index_from(storage: &impl IndexStorage) -> Result<UniquesInd
     );
 
     let name_search_index = build_name_search_index(&catalog);
-    eprintln!(
-        "  name search index: {} families",
+    tracing::debug!(
+        "name search index: {} families",
         name_search_index.by_family().len()
     );
 
     let family_lookup_index = build_family_lookup_index(&catalog);
-    eprintln!(
-        "  family lookup index: {} families",
+    tracing::debug!(
+        "family lookup index: {} families",
         family_lookup_index.len()
     );
 
     let family_span_groups = build_family_span_groups(&catalog);
-    eprintln!(
-        "  family span groups: {} ({} catalog rows)",
+    tracing::debug!(
+        "family span groups: {} ({} catalog rows)",
         family_span_groups.len(),
         catalog.families.len()
     );
@@ -1027,16 +1027,16 @@ pub fn load_uniques_index_from(storage: &impl IndexStorage) -> Result<UniquesInd
     let present_cards = build_present_cards(&cards);
     let no_effect_bitmap =
         build_no_effect_bitmap(&present_cards, &cards, &id_gd_whole, &id_gd_per_line);
-    eprintln!(
-        "  derived bitmaps: {} present_cards, {} subtypes, {} no_effect cards",
+    tracing::debug!(
+        "derived bitmaps: {} present_cards, {} subtypes, {} no_effect cards",
         present_cards.len(),
         subtype_bitmaps.len(),
         no_effect_bitmap.len()
     );
 
     let collector_number_lookup_index = build_collector_number_lookup_index(&catalog);
-    eprintln!(
-        "  collector number lookup index: {} families",
+    tracing::debug!(
+        "collector number lookup index: {} families",
         collector_number_lookup_index.len()
     );
 
@@ -1046,15 +1046,15 @@ pub fn load_uniques_index_from(storage: &impl IndexStorage) -> Result<UniquesInd
 
     let effects_list = build_effects_list(&idgd_catalog);
     let effects_body = Arc::new(serialize_effects_list(&effects_list)?);
-    eprintln!(
-        "  effects list: {} triggers, {} conditions, {} outputs ({} bytes JSON)",
+    tracing::debug!(
+        "effects list: {} triggers, {} conditions, {} outputs ({} bytes JSON)",
         effects_list.triggers.len(),
         effects_list.conditions.len(),
         effects_list.output.len(),
         effects_body.len()
     );
 
-    eprintln!("index load complete");
+    tracing::info!("index load complete");
 
     let keyword_bitmaps = crate::index::uniques_index::build_unique_keyword_bitmaps(
         &idgd_catalog,
@@ -1139,7 +1139,7 @@ pub fn resolve_artist_credits(
                 csv_dir.display()
             )
         })?;
-        eprintln!(
+        tracing::info!(
             "artist credits: {} credits from {}",
             file.credits.len(),
             csv_dir.display()
@@ -1148,11 +1148,11 @@ pub fn resolve_artist_credits(
     }
     match index_file {
         Some(file) => {
-            eprintln!("artist credits: {} credits from {ARTIST_CREDITS_FILE}", file.credits.len());
+            tracing::info!("artist credits: {} credits from {ARTIST_CREDITS_FILE}", file.credits.len());
             Ok(ArtistCredits::from_file(file))
         }
         None => {
-            eprintln!(
+            tracing::info!(
                 "artist credits: no {ARTIST_CREDITS_FILE} in the index and no \
                  artists.cardsdata_csv_dir: each printed credit is its own artist name"
             );
@@ -1334,7 +1334,7 @@ fn load_stats(
 
     for field_summary in &summary.fields {
         let Some(field) = stat_field_from_dir_name(&field_summary.field) else {
-            eprintln!("  warning: unknown stat field {}", field_summary.field);
+            tracing::warn!("unknown stat field {}", field_summary.field);
             continue;
         };
 
@@ -1354,7 +1354,7 @@ fn load_stats(
             }
             let relative_path = format!("{}/{value:02}.roar", field_summary.bitmap_dir);
             if !storage.has_file(&relative_path) {
-                eprintln!(
+                tracing::warn!(
                     "  warning: missing stat bitmap {relative_path} (count={count})"
                 );
                 continue;
@@ -1386,11 +1386,11 @@ fn load_factions(
             continue;
         }
         let Some(faction) = faction_from_reference(&entry.reference) else {
-            eprintln!("  warning: unknown faction {}", entry.reference);
+            tracing::warn!("unknown faction {}", entry.reference);
             continue;
         };
         if !storage.has_file(&entry.bitmap_file) {
-            eprintln!(
+            tracing::warn!(
                 "  warning: missing faction bitmap {} (card_count={})",
                 entry.bitmap_file, entry.card_count
             );

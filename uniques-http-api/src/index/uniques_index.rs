@@ -702,7 +702,7 @@ impl UniquesIndex {
 
 impl Drop for UniquesIndex {
     fn drop(&mut self) {
-        eprintln!(
+        tracing::info!(
             "UniquesIndex deallocated (built_at_secs={}, dir={})",
             self.manifest.built_at_secs,
             self.index_dir.display(),

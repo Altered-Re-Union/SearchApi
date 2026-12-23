@@ -86,7 +86,7 @@ impl FormatIndex {
                 .get(id)
                 .filter(|f| matches!(f.status, FormatLoadStatus::Ready { .. }))
             {
-                eprintln!("formats: keeping the last good version of {id:?}");
+                tracing::info!("formats: keeping the last good version of {id:?}");
                 *loaded = good.clone();
             }
         }
@@ -238,7 +238,7 @@ pub fn load_format_index(
     settings: &FormatsSettings,
 ) -> FormatIndex {
     try_load_format_index(index, nonunique, settings).unwrap_or_else(|e| {
-        eprintln!("formats: no format loaded: {e}");
+        tracing::warn!("formats: no format loaded: {e}");
         FormatIndex::empty()
     })
 }
@@ -486,7 +486,7 @@ fn merge_loaded_results(
 
     for result in results {
         if by_id.contains_key(&result.id) {
-            eprintln!(
+            tracing::warn!(
                 "formats: duplicate manifest id {:?}; marking duplicate as failed",
                 result.id
             );
@@ -519,7 +519,7 @@ fn merge_loaded_results(
                 );
             }
             Err(reason) => {
-                eprintln!("formats: failed to load format {:?}: {reason}", result.id);
+                tracing::warn!("formats: failed to load format {:?}: {reason}", result.id);
                 by_id.insert(
                     result.id.clone(),
                     LoadedFormat {

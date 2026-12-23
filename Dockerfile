@@ -3,10 +3,10 @@
 ## Example:
 ##   docker build -t uniques-http-api .
 
-# Pinned to Rust 1.86 (workspace MSRV, edition 2024). Keep code compatible with
-# 1.86 (avoid Rust 1.88+ let-chains) unless bumping this image and CI together.
+# Pinned to Rust 1.100 (workspace rust-version, edition 2024). Bump this image,
+# docker/dev/Dockerfile, CI and `rust-version` together.
 # Optionally pin `@sha256:...` digests when hardening release builds.
-FROM rust:1.86-bookworm AS builder
+FROM rust:1.100-bookworm AS builder
 
 WORKDIR /app
 
