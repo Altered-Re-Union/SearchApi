@@ -1,10 +1,9 @@
-use anyhow::Result;
+use anyhow::{bail, Result};
 
-use crate::index::loader::{
-    load_bundle_from_object_store, LoadedIndexBundle, ObjectStoreIndexClient,
-};
+use crate::index::loader::object_store::load_bundle_from_object_store_for;
+use crate::index::loader::{LoadedIndexBundle, ObjectStoreIndexClient};
 
-use super::source::IndexSource;
+use super::source::{IndexSource, IndexVersionToken};
 
 #[derive(Clone)]
 pub struct RemoteIndexSource {
@@ -18,11 +17,16 @@ impl RemoteIndexSource {
 }
 
 impl IndexSource for RemoteIndexSource {
-    fn read_version(&self) -> Result<u64> {
-        self.client.read_version_sync()
+    fn read_version(&self) -> Result<IndexVersionToken> {
+        Ok(IndexVersionToken::Sidecar(
+            self.client.fetch_version_sync()?.sidecar,
+        ))
     }
 
-    fn load_bundle(&self) -> Result<LoadedIndexBundle> {
-        load_bundle_from_object_store(&self.client)
+    fn load_bundle(&self, version: &IndexVersionToken) -> Result<LoadedIndexBundle> {
+        let IndexVersionToken::Sidecar(sidecar) = version else {
+            bail!("object store index source requires a version.json sidecar token");
+        };
+        load_bundle_from_object_store_for(&self.client, sidecar)
     }
 }

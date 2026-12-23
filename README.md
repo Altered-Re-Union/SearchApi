@@ -102,7 +102,7 @@ Supported `[index]` sources:
 | --- | --- | --- | --- |
 | `"disk"` / `"archive"` | `index.path` | Supported | Accepts either a `.tar.zst` archive or an unpacked index directory (`ALL_SETS`); when reading a `.tar.zst` file, optional sibling `nonunique/`, `families.json`, and `artist_credits.json` in the parent folder are also picked up if absent from the archive. |
 | `"object_store"` | `index.object_store.url` | Supported | Reads `<prefix>/version.json` + `<prefix>/full_index.tar.zst` via `object_store` with ETag and optional SHA-256 verification. Default builds enable the `"gcp"` feature (**GCS `gs://...`** only); authenticated `s3://...` requires adding `"aws"` in `uniques-http-api/Cargo.toml` (use `"http"` for public HTTPS archive URLs). |
-| `"http"` | `index.http.url` | Not supported | Plain unauthenticated HTTP `GET` of a `.tar.zst` archive (no cloud SDK or credentials). |
+| `"http"` | `index.http.url` | Supported | Plain unauthenticated HTTP `GET` of a `.tar.zst` archive (no cloud SDK or credentials). Hot reload reads the `version.json` published next to the archive and checks its SHA-256. Set `index.http.cache_dir` to a persistent directory so that a restart reuses an unchanged archive and survives an outage of the remote. |
 
 See [CLI reference — `uniques-http-api`](docs/cli-reference.md#uniques-http-api) for the full configuration reference (including `[formats]`, `[collections]`, `[cards]`, and `[artists]`).
 

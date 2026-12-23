@@ -46,6 +46,10 @@ pub struct QuerySnapshot {
     pub effects: Arc<UnifiedEffectIndex>,
     /// Precomputed `CardSubTypeReference` -> localized names map, built once per snapshot.
     pub subtype_names: Arc<BTreeMap<String, BTreeMap<String, String>>>,
+    /// Loaded base version: `version.json.version` when loaded from a published HTTP / object-store
+    /// sidecar, falling back to `max(unique.built_at_secs, nonunique.built_at_secs)` for local
+    /// disk / archive sources.
+    pub base_version: u64,
 }
 
 impl QuerySnapshot {
@@ -63,6 +67,7 @@ impl QuerySnapshot {
             mut index,
             mut nonunique,
             families,
+            published_base_version,
             ..
         } = bundle;
         if let Some(ref mut nu) = nonunique {
@@ -75,12 +80,13 @@ impl QuerySnapshot {
             Some(settings) => Arc::new(load_format_index(&index, nonunique.as_ref(), settings)),
             None => Arc::new(FormatIndex::empty()),
         };
-        Ok(Self::from_parts(
+        Ok(Self::from_parts_with_version(
             Arc::new(index),
             nonunique.map(Arc::new),
             Arc::new(families),
             formats,
             CollectionStore::new(collections_settings),
+            published_base_version,
         ))
     }
 
@@ -93,6 +99,17 @@ impl QuerySnapshot {
         formats: Arc<FormatIndex>,
         collections: CollectionStore,
     ) -> Self {
+        Self::from_parts_with_version(index, nonunique, families, formats, collections, None)
+    }
+
+    pub(crate) fn from_parts_with_version(
+        index: Arc<UniquesIndex>,
+        nonunique: Option<Arc<NonUniqueQueryIndex>>,
+        families: Arc<BTreeMap<i64, FamilyCatalogEntry>>,
+        formats: Arc<FormatIndex>,
+        collections: CollectionStore,
+        published_base_version: Option<u64>,
+    ) -> Self {
         let effects = Arc::new(UnifiedEffectIndex::build(index.as_ref(), nonunique.as_deref()));
         let mut subtype_names = subtype_names_from_index(index.as_ref());
         if let Some(nu) = nonunique.as_deref() {
@@ -104,6 +121,11 @@ impl QuerySnapshot {
             }
         }
         let subtype_names = Arc::new(subtype_names);
+        let manifest_built_at = index
+            .manifest
+            .built_at_secs
+            .max(nonunique.as_deref().map_or(0, |nu| nu.built_at_secs));
+        let base_version = published_base_version.unwrap_or(manifest_built_at);
         Self {
             index,
             nonunique,
@@ -112,6 +134,7 @@ impl QuerySnapshot {
             collections,
             effects,
             subtype_names,
+            base_version,
         }
     }
 

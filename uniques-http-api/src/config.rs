@@ -151,8 +151,8 @@ impl ReloadSettings {
 
 fn validate_reload(reload: &ReloadSettings) -> Result<()> {
     match (reload.enabled, reload.interval_secs) {
-        (true, None) => bail!(
-            "index.reload.interval_secs is required when index.reload.enabled = true"
+        (true, None | Some(0)) => bail!(
+            "index.reload.interval_secs must be greater than 0 when index.reload.enabled = true"
         ),
         (false, Some(_)) => bail!(
             "index.reload.interval_secs must not be set when index.reload.enabled = false"
@@ -173,6 +173,17 @@ pub struct HttpIndexSettings {
     /// public object storage URL). Fetched with a plain GET, no cloud SDK.
     #[serde(default)]
     pub url: String,
+    /// Directory keeping the last archive that loaded cleanly, so that a restart does not download
+    /// an unchanged index and survives an outage of the remote. Empty: no cache.
+    #[serde(default)]
+    pub cache_dir: String,
+}
+
+impl HttpIndexSettings {
+    pub fn cache_dir(&self) -> Option<PathBuf> {
+        let dir = self.cache_dir.trim();
+        (!dir.is_empty()).then(|| PathBuf::from(dir))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -300,9 +311,6 @@ fn validate_settings(settings: &Settings) -> Result<()> {
         }
         IndexSourceKind::Http => {
             settings.http_index_url()?;
-            if settings.index.reload.enabled {
-                bail!("index.reload is not supported yet for index.source = http");
-            }
         }
         IndexSourceKind::Disk | IndexSourceKind::Archive => {
             settings.index_path()?;
@@ -639,24 +647,30 @@ mod tests {
     }
 
     #[test]
-    fn http_source_rejects_reload_enabled() {
-        let toml = http_index_toml(true);
-        let settings: Settings = config::Config::builder()
+    fn http_source_accepts_reload_and_a_cache_dir() {
+        let toml = http_index_toml(true) + "interval_secs = 30";
+        let mut settings: Settings = config::Config::builder()
             .add_source(config::File::from_str(&toml, config::FileFormat::Toml))
             .build()
             .unwrap()
             .try_deserialize()
             .unwrap();
-        assert!(validate_settings(&settings).is_err());
+        validate_settings(&settings).expect("http config validates with reload enabled");
+
+        assert_eq!(settings.index.http.cache_dir(), None);
+        settings.index.http.cache_dir = " /cache ".to_string();
+        assert_eq!(settings.index.http.cache_dir(), Some(PathBuf::from("/cache")));
     }
 
     #[test]
     fn reload_interval_required_when_enabled() {
-        let reload = ReloadSettings {
-            enabled: true,
-            interval_secs: None,
-        };
-        assert!(validate_reload(&reload).is_err());
+        for interval_secs in [None, Some(0)] {
+            let reload = ReloadSettings {
+                enabled: true,
+                interval_secs,
+            };
+            assert!(validate_reload(&reload).is_err());
+        }
     }
 
     #[test]

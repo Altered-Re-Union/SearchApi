@@ -52,16 +52,16 @@ impl AppState {
     }
 
     pub fn current_built_at_secs(&self) -> u64 {
-        self.snapshot().effective_built_at_secs()
+        self.snapshot().base_version
     }
 
-    /// Atomically commit an assembled snapshot under the write lock iff its effective
-    /// `built_at_secs` (`max(unique, nonunique)`) is strictly newer than the currently active
-    /// snapshot.
+    /// Atomically commit an assembled snapshot under the write lock iff its base version
+    /// (`version.json.version`, or effective `built_at_secs` for local sources) is strictly newer
+    /// than the currently active snapshot.
     pub(crate) fn commit_assembled_if_newer(&self, snapshot: QuerySnapshot) -> Option<(u64, u64)> {
         let mut guard = self.query.write().expect("query lock poisoned");
-        let old_secs = guard.effective_built_at_secs();
-        let new_secs = snapshot.effective_built_at_secs();
+        let old_secs = guard.base_version;
+        let new_secs = snapshot.base_version;
         if new_secs > old_secs {
             *guard = Arc::new(snapshot);
             Some((old_secs, new_secs))
