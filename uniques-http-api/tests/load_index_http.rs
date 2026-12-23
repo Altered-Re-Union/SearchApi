@@ -51,24 +51,33 @@ fn pack_fixture_to_bytes(fixture_dir: &Path) -> Vec<u8> {
     tar_bytes
 }
 
-/// Serves `body` once to the first connection, as a plain unauthenticated GET
-/// response -- mirroring a public object storage bucket.
-fn serve_once(body: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
+/// Serves `body` as `/full_index.tar.zst` until the archive has been fetched once, and 404 for the
+/// rest -- mirroring a public object storage bucket without `version.json`.
+fn serve_archive(body: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind local http listener");
     let addr = listener.local_addr().expect("local addr");
 
     let handle = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept connection");
-        let mut buf = [0u8; 4096];
-        let _ = stream.read(&mut buf);
+        loop {
+            let (mut stream, _) = listener.accept().expect("accept connection");
+            let mut buf = [0u8; 4096];
+            let read = stream.read(&mut buf).expect("read request");
+            if !buf[..read].starts_with(b"GET /full_index.tar.zst ") {
+                stream
+                    .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .expect("write 404");
+                continue;
+            }
 
-        let header = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
-        stream.write_all(header.as_bytes()).expect("write header");
-        stream.write_all(&body).expect("write body");
-        stream.flush().expect("flush response");
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(header.as_bytes()).expect("write header");
+            stream.write_all(&body).expect("write body");
+            stream.flush().expect("flush response");
+            break;
+        }
     });
 
     (format!("http://{addr}/full_index.tar.zst"), handle)
@@ -77,9 +86,9 @@ fn serve_once(body: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
 #[test]
 fn loads_minimal_fixture_from_http() {
     let archive_bytes = pack_fixture_to_bytes(Path::new(FIXTURE_INDEX));
-    let (url, server) = serve_once(archive_bytes);
+    let (url, server) = serve_archive(archive_bytes);
 
-    let client = HttpIndexClient::new(url);
+    let client = HttpIndexClient::new(url, None);
     let state = load_index_from_http(&client).expect("load from http");
 
     let index = state.index();

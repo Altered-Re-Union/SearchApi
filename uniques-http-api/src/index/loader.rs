@@ -24,8 +24,10 @@ use crate::index::{QuerySnapshot, UniquesIndex};
 pub mod archive;
 pub mod disk;
 pub mod http;
+pub(crate) mod http_archive;
 pub mod nonunique;
 pub mod object_store;
+pub(crate) mod sidecar;
 pub mod storage;
 
 pub use archive::TarZstIndexStorage;

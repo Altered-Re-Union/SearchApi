@@ -1,78 +1,51 @@
-use std::time::Duration;
+use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 
-use super::archive::TarZstIndexStorage;
-use super::load_uniques_index_from;
-use crate::index::UniquesIndex;
+use super::http_archive::HttpArchiveClient;
+use super::sidecar::VERSION_OBJECT;
+use super::LoadedIndexBundle;
 
-const HTTP_TIMEOUT_SECS: u64 = 120;
-
-/// Fetches a `full_index.tar.zst` archive from a plain, unauthenticated URL
-/// (e.g. a public object storage bucket). No cloud SDK, no credentials --
-/// just a GET, mirroring how `formats::source::HttpFormatsSource` fetches its
-/// manifest. Hot-reload isn't implemented yet (see `config::validate_settings`,
-/// which rejects `index.reload.enabled = true` for this source).
+/// Fetches a `full_index.tar.zst` archive from a plain, unauthenticated URL (e.g. a public object
+/// storage bucket): no cloud SDK, no credentials. Hot reload and cache reuse rely on the
+/// `version.json` published next to the archive.
 #[derive(Debug, Clone)]
 pub struct HttpIndexClient {
-    url: String,
+    archive: HttpArchiveClient,
 }
 
 impl HttpIndexClient {
-    pub fn new(url: impl Into<String>) -> Self {
-        Self { url: url.into() }
+    /// `cache_dir` keeps the last archive that loaded cleanly across restarts.
+    pub fn new(url: impl Into<String>, cache_dir: Option<PathBuf>) -> Self {
+        Self {
+            archive: HttpArchiveClient::new("full_index", url.into(), VERSION_OBJECT, cache_dir),
+        }
     }
 
-    pub fn url(&self) -> &str {
-        &self.url
+    pub(crate) fn read_version(&self) -> Result<u64> {
+        let sidecar = self.archive.fetch_version()?.with_context(|| {
+            format!("{} not found: hot reload needs it", self.archive.version_url())
+        })?;
+        Ok(sidecar.version)
     }
 
-    fn client() -> Result<reqwest::blocking::Client> {
-        reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
-            .build()
-            .context("build http client")
+    /// Load the published archive, without falling back to an older cached one.
+    pub(crate) fn load_published_bundle(&self) -> Result<LoadedIndexBundle> {
+        let sidecar = self.archive.fetch_version()?;
+        self.archive
+            .load_version(sidecar.as_ref(), super::load_bundle_from_storage)
     }
-
-    pub fn fetch_archive_bytes_sync(&self) -> Result<Vec<u8>> {
-        let client = Self::client()?;
-        let response = client
-            .get(&self.url)
-            .send()
-            .with_context(|| format!("fetch {}", self.url))?
-            .error_for_status()
-            .with_context(|| format!("fetch {}", self.url))?;
-        let bytes = response
-            .bytes()
-            .with_context(|| format!("read body {}", self.url))?;
-        Ok(bytes.to_vec())
-    }
-}
-
-pub fn load_uniques_index_from_http(client: &HttpIndexClient) -> Result<UniquesIndex> {
-    let bytes = client.fetch_archive_bytes_sync()?;
-    let storage = TarZstIndexStorage::from_bytes(&bytes, client.url())?;
-    load_uniques_index_from(&storage)
-}
-
-pub fn load_bundle_from_http(client: &HttpIndexClient) -> Result<super::LoadedIndexBundle> {
-    let bytes = client.fetch_archive_bytes_sync()?;
-    let storage = TarZstIndexStorage::from_bytes(&bytes, client.url())?;
-    super::load_bundle_from_storage(&storage)
 }
 
 pub fn load_index_from_http(client: &HttpIndexClient) -> Result<crate::index::AppState> {
-    Ok(crate::index::AppState::new_with_index(
-        load_uniques_index_from_http(client)?,
-    ))
+    let index = client.archive.load_latest(super::load_uniques_index_from)?;
+    Ok(crate::index::AppState::new_with_index(index))
 }
 
 pub fn load_app_state_from_http(
     client: &HttpIndexClient,
     settings: &crate::config::Settings,
 ) -> Result<crate::index::AppState> {
-    use super::build_app_state;
-
-    let bundle = load_bundle_from_http(client)?;
-    build_app_state(bundle, settings)
+    let bundle = client.archive.load_latest(super::load_bundle_from_storage)?;
+    super::build_app_state(bundle, settings)
 }

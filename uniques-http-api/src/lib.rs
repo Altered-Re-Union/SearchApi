@@ -16,5 +16,5 @@ pub use http::{app, AppState, QuerySnapshot, ServerState};
 pub use index::{
     load_app_state, load_app_state_from_http, load_app_state_from_object_store, load_index,
     load_index_from_http, load_index_from_object_store, spawn_hot_reload, AnyIndexSource,
-    DiskIndexSource, HttpIndexClient, ObjectStoreIndexClient, RemoteIndexSource,
+    DiskIndexSource, HttpIndexClient, HttpIndexSource, ObjectStoreIndexClient, RemoteIndexSource,
 };

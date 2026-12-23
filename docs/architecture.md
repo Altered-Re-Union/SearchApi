@@ -163,7 +163,9 @@ src/
       disk.rs               Local directory storage
       archive.rs            In-memory `.tar.zst` archive reader (`TarZstIndexStorage`)
       object_store.rs       Cloud object store client (`version.json` + `full_index.tar.zst`)
-      http.rs               Plain HTTP `.tar.zst` archive fetcher (`HttpIndexClient`)
+      sidecar.rs            `version.json` published next to an archive (`IndexVersionSidecar`)
+      http_archive.rs       HTTP archive download: streaming, SHA-256 check, local cache (`HttpArchiveClient`)
+      http.rs               Full index over HTTP (`HttpIndexClient`)
       nonunique.rs          `NonUniqueQueryIndex` loader, collector lookup, sort indexes
     uniques_index.rs        `UniquesIndex` in-memory representation, ref/collector resolution, free-text/effect-text bitmaps
     snapshot.rs             `QuerySnapshot::assemble`, card hydration (`hydrate_unique` / `hydrate_nonunique`), `card_by_reference`, `family_page`
@@ -174,9 +176,9 @@ src/
       cards.rs              Unique bitmap intersection, `CardV2` assembly/enrichment, `withFamilies`, sorted/rank-select paging
       search.rs             Dual-branch `search_bitmaps` (`SearchRequest`, branch exclusion rules, keyword/variation/status filters)
       error.rs              `QueryError`
-    reload.rs               Background index hot-reload task (`disk` & `object_store`)
+    reload.rs               Background index hot-reload task
     reload/
-      disk.rs  remote.rs  source.rs  tick.rs
+      disk.rs  http.rs  remote.rs  source.rs  tick.rs
 
   formats.rs                Tournament format filters root
   formats/

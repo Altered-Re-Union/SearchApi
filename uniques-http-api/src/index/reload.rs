@@ -1,4 +1,5 @@
 mod disk;
+mod http;
 mod remote;
 mod source;
 mod tick;
@@ -11,12 +12,14 @@ use crate::index::AppState;
 use tokio::time::MissedTickBehavior;
 
 pub use disk::DiskIndexSource;
+pub use http::HttpIndexSource;
 pub use remote::RemoteIndexSource;
 pub use source::IndexSource;
 
 #[derive(Clone)]
 pub enum AnyIndexSource {
     Disk(DiskIndexSource),
+    Http(HttpIndexSource),
     Remote(RemoteIndexSource),
 }
 
@@ -24,6 +27,7 @@ impl IndexSource for AnyIndexSource {
     fn read_version(&self) -> anyhow::Result<u64> {
         match self {
             Self::Disk(source) => source.read_version(),
+            Self::Http(source) => source.read_version(),
             Self::Remote(source) => source.read_version(),
         }
     }
@@ -31,6 +35,7 @@ impl IndexSource for AnyIndexSource {
     fn load_bundle(&self) -> anyhow::Result<crate::index::loader::LoadedIndexBundle> {
         match self {
             Self::Disk(source) => source.load_bundle(),
+            Self::Http(source) => source.load_bundle(),
             Self::Remote(source) => source.load_bundle(),
         }
     }
