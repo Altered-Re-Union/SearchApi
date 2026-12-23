@@ -24,13 +24,28 @@ pub struct MergeSummary {
     pub total_bit_span: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct MergeFamilyKey {
+    prefix: String,
+    family_id: String,
+}
+
+impl MergeFamilyKey {
+    fn from_entry(entry: &FamilyEntry) -> Self {
+        Self {
+            prefix: entry.reference_prefix().to_string(),
+            family_id: entry.family_id.clone(),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct SourceIndex {
     set: String,
     dir: PathBuf,
     manifest: crate::schema::IndexManifest,
     catalog: Catalog,
-    family_ids: HashSet<String>,
+    family_keys: HashSet<MergeFamilyKey>,
 }
 
 #[derive(Debug, Clone)]
@@ -53,8 +68,8 @@ struct MergePlan {
     mapping: HashMap<String, Mapping>,
     // For fast `cards.bin` copying: destination base for whole-set blocks
     set_base: HashMap<String, u32>,
-    // For overlap groups: block_start per (set, family_id)
-    block_start: HashMap<(String, String), u32>,
+    // For overlap groups: block_start per (set, prefix, family_id)
+    block_start: HashMap<(String, MergeFamilyKey), u32>,
     // Total merged bit span
     total_bit_span: u32,
     // Merged catalog families
@@ -208,17 +223,17 @@ fn load_sources(index_dir: &Path, sets: &[String]) -> Result<Vec<SourceIndex>> {
             ));
         }
 
-        let family_ids = catalog
+        let family_keys = catalog
             .families
             .iter()
-            .map(|f| f.family_id.clone())
+            .map(MergeFamilyKey::from_entry)
             .collect::<HashSet<_>>();
         sources.push(SourceIndex {
             set: set.clone(),
             dir,
             manifest,
             catalog,
-            family_ids,
+            family_keys,
         });
     }
     Ok(sources)
@@ -232,7 +247,7 @@ fn build_plan(merged_set_name: &str, set_order: &[String], sources: &[SourceInde
 
     let mut mapping: HashMap<String, Mapping> = HashMap::new();
     let mut set_base: HashMap<String, u32> = HashMap::new();
-    let mut block_start: HashMap<(String, String), u32> = HashMap::new();
+    let mut block_start: HashMap<(String, MergeFamilyKey), u32> = HashMap::new();
     let mut merged_families: Vec<FamilyEntry> = Vec::new();
 
     let mut next_bit: u32 = 0;
@@ -259,24 +274,25 @@ fn build_plan(merged_set_name: &str, set_order: &[String], sources: &[SourceInde
             continue;
         }
 
-        // Multi-set overlap group: lay out by familyId → set → UniqueID.
-        // Collect family entries per set by family_id.
-        let mut family_by_set: HashMap<&str, HashMap<&str, &FamilyEntry>> = HashMap::new();
-        let mut all_family_ids: HashSet<String> = HashSet::new();
+        // Multi-set overlap group: lay out by (prefix, familyId) → set → UniqueID so official
+        // `ALT_` and fan `FAN_` families with the same positional `family_id` never collide.
+        let mut family_by_set: HashMap<&str, HashMap<MergeFamilyKey, &FamilyEntry>> = HashMap::new();
+        let mut all_family_keys: HashSet<MergeFamilyKey> = HashSet::new();
         for set in &group.sets {
             let src = *source_by_set
                 .get(set.as_str())
                 .ok_or_else(|| anyhow!("missing source {set}"))?;
             let mut map = HashMap::new();
             for f in &src.catalog.families {
-                map.insert(f.family_id.as_str(), f);
-                all_family_ids.insert(f.family_id.clone());
+                let key = MergeFamilyKey::from_entry(f);
+                map.insert(key.clone(), f);
+                all_family_keys.insert(key);
             }
             family_by_set.insert(set.as_str(), map);
         }
 
-        let mut family_ids = all_family_ids.into_iter().collect::<Vec<_>>();
-        family_ids.sort_by(|a, b| cmp_family_id(a, b));
+        let mut family_keys = all_family_keys.into_iter().collect::<Vec<_>>();
+        family_keys.sort_by(cmp_family_key);
 
         // Prepare per-set remap vectors.
         for set in &group.sets {
@@ -291,17 +307,17 @@ fn build_plan(merged_set_name: &str, set_order: &[String], sources: &[SourceInde
             );
         }
 
-        for family_id in &family_ids {
+        for family_key in &family_keys {
             for set in &group.sets {
                 let Some(entry) = family_by_set
                     .get(set.as_str())
-                    .and_then(|m| m.get(family_id.as_str()))
+                    .and_then(|m| m.get(family_key))
                 else {
                     continue;
                 };
 
                 let start = next_bit;
-                block_start.insert((set.clone(), family_id.clone()), start);
+                block_start.insert((set.clone(), family_key.clone()), start);
 
                 // Fill remap for this family span.
                 let Mapping::RemapVec { map } = mapping
@@ -349,7 +365,7 @@ fn build_overlap_groups(
 ) -> Result<Vec<OverlapGroup>> {
     let mut groups: Vec<OverlapGroup> = Vec::new();
     let mut current: Vec<String> = Vec::new();
-    let mut current_families: HashSet<String> = HashSet::new();
+    let mut current_families: HashSet<MergeFamilyKey> = HashSet::new();
 
     for set in set_order {
         let src = *source_by_set
@@ -357,18 +373,21 @@ fn build_overlap_groups(
             .ok_or_else(|| anyhow!("missing source index for set {set}"))?;
         if current.is_empty() {
             current.push(set.clone());
-            current_families = src.family_ids.clone();
+            current_families = src.family_keys.clone();
             continue;
         }
 
-        let overlaps = src.family_ids.iter().any(|id| current_families.contains(id));
+        let overlaps = src
+            .family_keys
+            .iter()
+            .any(|key| current_families.contains(key));
         if overlaps {
             current.push(set.clone());
-            current_families.extend(src.family_ids.iter().cloned());
+            current_families.extend(src.family_keys.iter().cloned());
         } else {
             groups.push(OverlapGroup { sets: current });
             current = vec![set.clone()];
-            current_families = src.family_ids.clone();
+            current_families = src.family_keys.clone();
         }
     }
 
@@ -376,6 +395,21 @@ fn build_overlap_groups(
         groups.push(OverlapGroup { sets: current });
     }
     Ok(groups)
+}
+
+fn cmp_family_key(a: &MergeFamilyKey, b: &MergeFamilyKey) -> std::cmp::Ordering {
+    prefix_rank(&a.prefix)
+        .cmp(&prefix_rank(&b.prefix))
+        .then_with(|| a.prefix.cmp(&b.prefix))
+        .then_with(|| cmp_family_id(&a.family_id, &b.family_id))
+}
+
+fn prefix_rank(prefix: &str) -> u8 {
+    match prefix {
+        "ALT" => 0,
+        "FAN" => 1,
+        _ => 2,
+    }
 }
 
 fn cmp_family_id(a: &str, b: &str) -> std::cmp::Ordering {
@@ -455,7 +489,8 @@ fn write_cards_bin(out: &Path, plan: &MergePlan, sources: &[SourceIndex]) -> Res
             let src = *src_by_set.get(set.as_str()).expect("src exists");
             let src_path = src.dir.join("cards.bin");
             for fam in &src.catalog.families {
-                let Some(&dst_start) = plan.block_start.get(&(set.clone(), fam.family_id.clone())) else {
+                let key = MergeFamilyKey::from_entry(fam);
+                let Some(&dst_start) = plan.block_start.get(&(set.clone(), key)) else {
                     continue;
                 };
                 let src_off = fam.start_bit as u64 * RECORD_SIZE as u64;
@@ -805,5 +840,91 @@ fn write_manifest(
     let text = serde_json::to_string_pretty(&manifest)?;
     fs::write(out.join("manifest.json"), text)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::FamilySet;
+
+    fn make_source(set: &str, prefix: &str, families: &[(&str, &str, u32)]) -> SourceIndex {
+        let mut start_bit = 0u32;
+        let mut entries = Vec::new();
+        for &(faction, num, span) in families {
+            let family_id = format!("{faction}_{num}");
+            entries.push(FamilyEntry {
+                start_bit,
+                faction: faction.to_string(),
+                family_number: num.to_string(),
+                family_id: family_id.clone(),
+                source_set: None,
+                max_unique_id: span,
+                card_count: span,
+                first_reference: format!("{prefix}_{set}_B_{faction}_{num}_U_1"),
+                name: BTreeMap::new(),
+                artist: String::new(),
+                card_sub_types: vec![],
+                set: FamilySet {
+                    reference: set.to_string(),
+                    name: set.to_string(),
+                    code: None,
+                },
+                card_family_id: None,
+                collector_family_number: None,
+            });
+            start_bit += span;
+        }
+        let family_keys = entries.iter().map(MergeFamilyKey::from_entry).collect();
+        SourceIndex {
+            set: set.to_string(),
+            dir: PathBuf::from(set),
+            manifest: crate::schema::IndexManifest {
+                version: crate::schema::UNIQUE_INDEX_VERSION,
+                set: set.to_string(),
+                kind: None,
+                built_at_secs: 1,
+                card_count: start_bit,
+                id_gd_count: 0,
+                total_bit_span: start_bit,
+                family_count: entries.len() as u64,
+            },
+            catalog: Catalog {
+                set: set.to_string(),
+                faction_order: FACTION_ORDER.iter().map(|s| s.to_string()).collect(),
+                families: entries,
+                total_bit_span: start_bit,
+            },
+            family_keys,
+        }
+    }
+
+    #[test]
+    fn alt_and_fan_sets_with_same_family_id_do_not_overlap() {
+        let core = make_source("CORE", "ALT", &[("AX", "01", 3)]);
+        let fan = make_source("RUA1", "FAN", &[("AX", "01", 2)]);
+        let sets = vec!["CORE".to_string(), "RUA1".to_string()];
+        let plan = build_plan("ALL_SETS", &sets, &[core, fan]).unwrap();
+
+        assert_eq!(plan.groups.len(), 2, "ALT and FAN sets must stay in separate groups");
+        assert_eq!(plan.groups[0].sets, vec!["CORE"]);
+        assert_eq!(plan.groups[1].sets, vec!["RUA1"]);
+        assert_eq!(plan.merged_families.len(), 2);
+        assert_eq!(plan.merged_families[0].reference_prefix(), "ALT");
+        assert_eq!(plan.merged_families[1].reference_prefix(), "FAN");
+    }
+
+    #[test]
+    fn alt_overlap_group_still_interleaves_same_prefix_families() {
+        let coreks = make_source("COREKS", "ALT", &[("AX", "01", 2)]);
+        let core = make_source("CORE", "ALT", &[("AX", "01", 3)]);
+        let fan = make_source("RUA1", "FAN", &[("AX", "01", 4)]);
+        let sets = vec!["COREKS".to_string(), "CORE".to_string(), "RUA1".to_string()];
+        let plan = build_plan("ALL_SETS", &sets, &[coreks, core, fan]).unwrap();
+
+        assert_eq!(plan.groups.len(), 2);
+        assert_eq!(plan.groups[0].sets, vec!["COREKS", "CORE"]);
+        assert_eq!(plan.groups[1].sets, vec!["RUA1"]);
+        assert_eq!(plan.total_bit_span, 9);
+    }
 }
 

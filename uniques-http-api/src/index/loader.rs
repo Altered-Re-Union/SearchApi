@@ -208,6 +208,7 @@ pub fn normalize_name_for_search(name: &str) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FamilyKey {
+    pub prefix: String,
     pub set: String,
     pub faction: String,
     pub family_number: String,
@@ -222,6 +223,8 @@ pub struct FamilySpan {
 #[derive(Debug, Clone)]
 pub struct FamilyLookupIndex {
     by_key: HashMap<FamilyKey, FamilySpan>,
+    /// O(1) lookup by `(prefix, faction, numeric_family_number)` across all sets.
+    by_family: HashMap<(String, String, u32), Vec<FamilySpan>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,8 +238,20 @@ impl FamilyLookupIndex {
         self.by_key.len()
     }
 
+    pub fn spans_for_family(
+        &self,
+        prefix: &str,
+        faction: &str,
+        family_number: u32,
+    ) -> Option<&[FamilySpan]> {
+        self.by_family
+            .get(&(prefix.to_string(), faction.to_string(), family_number))
+            .map(Vec::as_slice)
+    }
+
     pub fn max_unique_id(&self, parsed: &ParsedCardPath) -> Option<u32> {
         let key = FamilyKey {
+            prefix: parsed.prefix.clone(),
             set: parsed.set.clone(),
             faction: parsed.faction.clone(),
             family_number: parsed.family_number.clone(),
@@ -246,6 +261,7 @@ impl FamilyLookupIndex {
 
     pub fn resolve(&self, parsed: &ParsedCardPath) -> Result<u32, FamilyResolveError> {
         let key = FamilyKey {
+            prefix: parsed.prefix.clone(),
             set: parsed.set.clone(),
             faction: parsed.faction.clone(),
             family_number: parsed.family_number.clone(),
@@ -503,9 +519,10 @@ pub fn build_family_sort_index(catalog: &Catalog) -> FamilySortIndex {
     }
 }
 
-/// One logical family in merge order; CORE+COREKS rows with the same `family_id` share one range.
+/// One logical family in merge order; CORE+COREKS rows with the same `(prefix, family_id)` share one range.
 #[derive(Debug, Clone)]
 pub struct FamilySpanGroup {
+    pub prefix: String,
     pub family_id: String,
     pub faction: String,
     pub family_number: String,
@@ -517,14 +534,19 @@ pub struct FamilySpanGroup {
 pub fn build_family_span_groups(catalog: &Catalog) -> Vec<FamilySpanGroup> {
     let mut out: Vec<FamilySpanGroup> = Vec::new();
     for family in &catalog.families {
+        let prefix = family.reference_prefix();
         let end = family.start_bit.saturating_add(family.max_unique_id);
         if let Some(last) = out.last_mut() {
-            if last.family_id == family.family_id && last.range_end == family.start_bit {
+            if last.prefix == prefix
+                && last.family_id == family.family_id
+                && last.range_end == family.start_bit
+            {
                 last.range_end = end;
                 continue;
             }
         }
         out.push(FamilySpanGroup {
+            prefix: prefix.to_string(),
             family_id: family.family_id.clone(),
             faction: family.faction.clone(),
             family_number: family.family_number.clone(),
@@ -537,26 +559,33 @@ pub fn build_family_span_groups(catalog: &Catalog) -> Vec<FamilySpanGroup> {
 
 pub fn build_family_lookup_index(catalog: &Catalog) -> FamilyLookupIndex {
     let mut by_key = HashMap::new();
+    let mut by_family: HashMap<(String, String, u32), Vec<FamilySpan>> = HashMap::new();
     for family in &catalog.families {
+        let prefix = family.reference_prefix().to_string();
         let set = family
             .source_set
             .as_deref()
             .unwrap_or(&catalog.set)
             .to_string();
+        let span = FamilySpan {
+            start_bit: family.start_bit,
+            max_unique_id: family.max_unique_id,
+        };
+        if let Ok(num) = family.family_number.parse::<u32>() {
+            by_family
+                .entry((prefix.clone(), family.faction.clone(), num))
+                .or_default()
+                .push(span);
+        }
         let key = FamilyKey {
+            prefix,
             set,
             faction: family.faction.clone(),
             family_number: family.family_number.clone(),
         };
-        by_key.insert(
-            key,
-            FamilySpan {
-                start_bit: family.start_bit,
-                max_unique_id: family.max_unique_id,
-            },
-        );
+        by_key.insert(key, span);
     }
-    FamilyLookupIndex { by_key }
+    FamilyLookupIndex { by_key, by_family }
 }
 
 /// Keyed on the collector number's own `SET-FAMILY` segments (e.g. `("BTG", "011")`), which use a
@@ -1500,6 +1529,27 @@ mod tests {
         assert_eq!(bmp.range_cardinality(0..6), 2);
         assert_eq!(bmp.range_cardinality(0..3), 1);
         assert_eq!(bmp.range_cardinality(3..6), 1);
+    }
+
+    #[test]
+    fn family_span_groups_keep_adjacent_alt_and_fan_families_separate() {
+        let mut fan_entry = test_family_entry_with_set(3, 2, "AX_04", "RUA1");
+        fan_entry.first_reference = "FAN_RUA1_B_AX_04_U_1".to_string();
+        let catalog = Catalog {
+            set: "ALL_SETS".to_string(),
+            faction_order: vec![],
+            families: vec![
+                test_family_entry_with_set(0, 3, "AX_04", SET_CORE),
+                fan_entry,
+            ],
+            total_bit_span: 5,
+        };
+        let groups = build_family_span_groups(&catalog);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].prefix, "ALT");
+        assert_eq!((groups[0].range_start, groups[0].range_end), (0, 3));
+        assert_eq!(groups[1].prefix, "FAN");
+        assert_eq!((groups[1].range_start, groups[1].range_end), (3, 5));
     }
 
     #[test]
