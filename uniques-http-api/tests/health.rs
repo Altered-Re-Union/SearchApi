@@ -28,9 +28,14 @@ async fn health_returns_hello_world_json() {
     assert_eq!(response.status(), 200);
 
     let body = response.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("valid JSON");
     assert_eq!(
-        body,
-        br#"{"message":"Hello World"}"#.as_ref()
+        json,
+        serde_json::json!({
+            "message": "Hello World",
+            "baseVersion": 0,
+            "overlayVersion": 0,
+        })
     );
 }
 

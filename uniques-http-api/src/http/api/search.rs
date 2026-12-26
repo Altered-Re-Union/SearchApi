@@ -876,6 +876,11 @@ pub(crate) fn parse_request(
 
     let factions = parse_factions_str(params)?;
     let sets = parse_all_sets(params)?;
+    for code in &sets {
+        if !snapshot.is_known_set_code(code) {
+            return Err(bad_request(format!("invalid set value '{code}'")));
+        }
+    }
     let rarities = parse_rarities(params)?;
     let card_types = parse_card_types(params);
     let sub_types = parse_sub_types(params);

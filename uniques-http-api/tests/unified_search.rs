@@ -2292,3 +2292,137 @@ FLEETING,Fleeting,Fugace,,,\n",
         serde_json::from_slice(&col_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(col_body["count"], 2);
 }
+
+#[tokio::test]
+async fn base_index_assembly_localizes_unique_subtypes_and_validates_unknown_sets() {
+    let root_dir = std::env::temp_dir().join(format!("unified_p2_14_{}", uuid::Uuid::new_v4()));
+    let _guard = TempGuard(root_dir.clone());
+    fs::create_dir_all(&root_dir).unwrap();
+    let idx_dir = root_dir.join("idx");
+    let bundle_dir = idx_dir.join("CORE");
+    copy_dir_recursive(Path::new(FIXTURE_INDEX), &bundle_dir);
+
+    // Simulate a Unique catalog.json built with English fallback copied into fr_FR / de_DE.
+    let catalog_path = bundle_dir.join("catalog.json");
+    let mut catalog_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&catalog_path).unwrap()).unwrap();
+    let first_ref = catalog_json["families"][0]["first_reference"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    catalog_json["families"][0]["card_sub_types"] = serde_json::json!([
+        {
+            "reference": "ENGINEER",
+            "name": {
+                "en_US": "Engineer",
+                "fr_FR": "Engineer",
+                "de_DE": "Engineer"
+            }
+        }
+    ]);
+    fs::write(&catalog_path, serde_json::to_string_pretty(&catalog_json).unwrap()).unwrap();
+
+    // Build a co-located nonunique/ sub-index whose CardSubTypes.csv carries real translations.
+    let cardsdata = root_dir.join("cardsdata");
+    let csv_root = cardsdata.join("data").join("csv");
+    let core_dir = csv_root.join("NonUnique").join("CORE");
+    fs::create_dir_all(&core_dir).unwrap();
+    fs::write(
+        csv_root.join("Sets.csv"),
+        "Reference,Name_en_US,Name_fr_FR,Name_es_ES,Name_de_DE,Name_it_IT\nCORE,Core,Coeur,,,\n",
+    )
+    .unwrap();
+    fs::write(csv_root.join("Artists.csv"), "Id,NickName\n1,Artist\n").unwrap();
+    fs::write(
+        csv_root.join("CardTypes.csv"),
+        "Reference,Name_en_US,Name_fr_FR,Name_es_ES,Name_de_DE,Name_it_IT\nCHARACTER,Character,Personnage,,,\n",
+    )
+    .unwrap();
+    fs::write(
+        csv_root.join("CardFamilies.csv"),
+        "Id,Reference,CardTypeReference,Name_en_US,Name_fr_FR,Name_es_ES,Name_de_DE,Name_it_IT\n1,F1,CHARACTER,Engineer Card,Carte Ingenieur,,,\n",
+    )
+    .unwrap();
+    fs::write(
+        csv_root.join("CardFamilySubTypes.csv"),
+        "CardFamilyId,CardSubTypeReference\n1,ENGINEER\n",
+    )
+    .unwrap();
+    fs::write(
+        csv_root.join("CardSubTypes.csv"),
+        "Reference,Name_en_US,Name_fr_FR,Name_es_ES,Name_de_DE,Name_it_IT\nENGINEER,Engineer,Ingénieur,Ingeniero,Ingenieur,Ingegnere\n",
+    )
+    .unwrap();
+    fs::write(
+        csv_root.join("Keywords.csv"),
+        "Reference,DisplayWeb_en_US,DisplayWeb_fr_FR,DisplayWeb_es_ES,DisplayWeb_de_DE,DisplayWeb_it_IT\n",
+    )
+    .unwrap();
+    fs::write(csv_root.join("Factions.csv"), "Reference,Name_en_US\nAX,Axiom\n").unwrap();
+    fs::write(
+        csv_root.join("EffectFragments.csv"),
+        "IdGd,Type,KeywordReference,Slot,Text_en_US,Text_fr_FR,Text_es_ES,Text_de_DE,Text_it_IT\n",
+    )
+    .unwrap();
+    fs::write(
+        core_dir.join("NonUniquePrints.csv"),
+        "Id,Reference,CardFamilyId,SetReference,FactionReference,RarityReference,ProductReference,IsSerialized,ArtistId,CollectorNumberFormatted,MAIN_COST,RECALL_COST,MOUNTAIN_POWER,OCEAN_POWER,FOREST_POWER,PERMANENT,RESERVE,IsBanned,IsErrated,IsSuspended\n\
+1,ALT_CORE_B_AX_01_C,1,CORE,AX,C,B,0,1,BTG-001-C,2,2,2,2,2,,,0,0,0\n",
+    )
+    .unwrap();
+    fs::write(
+        core_dir.join("PrintEffectFragments.csv"),
+        "PrintId,DisplayIndex,TriggerId,ConditionId,EffectId\n",
+    )
+    .unwrap();
+
+    build_nonunique_index(&cardsdata, &["CORE".to_string()], &idx_dir).unwrap();
+    let mut settings = ServerState::for_test(load_index(Path::new(FIXTURE_INDEX)).unwrap())
+        .settings
+        .as_ref()
+        .clone();
+    settings.index.path = Some(bundle_dir.to_string_lossy().into_owned());
+    let server = ServerState::for_test(load_app_state(&settings).unwrap());
+
+    // 1. Unique cards on /api/v2/cards, /api/v2/search, and /api/v2/card/{ref} all get localized
+    //    subtypes from nonunique/subtypes.json immediately on base-index assembly (no overlay needed).
+    let (status, cards_body) = get_json(&server, &format!("/api/v2/cards?ref={first_ref}")).await;
+    assert_eq!(status, 200, "cards_body: {cards_body}");
+    assert_eq!(cards_body["cards"][0]["cardSubTypes"][0]["name"]["fr_FR"], "Ingénieur");
+    assert_eq!(cards_body["cards"][0]["cardSubTypes"][0]["name"]["de_DE"], "Ingenieur");
+    assert_eq!(cards_body["cards"][0]["cardSubTypes"][0]["name"]["es_ES"], "Ingeniero");
+    assert_eq!(cards_body["cards"][0]["cardSubTypes"][0]["name"]["it_IT"], "Ingegnere");
+
+    let (status, search_body) =
+        get_json(&server, &format!("/api/v2/search?kind=unique&ref={first_ref}")).await;
+    assert_eq!(status, 200, "search_body: {search_body}");
+    assert_eq!(search_body["cards"][0]["cardSubTypes"][0]["name"]["fr_FR"], "Ingénieur");
+
+    let (status, card_body) = get_json(&server, &format!("/api/v2/card/{first_ref}")).await;
+    assert_eq!(status, 200, "card_body: {card_body}");
+    assert_eq!(card_body["cardSubTypes"][0]["name"]["fr_FR"], "Ingénieur");
+
+    // 2. Bogus unknown set codes return 400 on /api/v2/search (consistent with /api/v2/cards),
+    //    while valid non-unique-only sets (FUGUE, MUSUBI, WCS25) and display codes (BTG, NEJ) stay 200.
+    for bogus_url in [
+        "/api/v2/search?set=NOPE",
+        "/api/v2/search?set[]=NOPE",
+        "/api/v2/search?cardSet=NOPE",
+        "/api/v2/search?edition=NOPE",
+        "/api/v2/search?set=CORE,NOPE",
+    ] {
+        let (status, err_body) = get_json(&server, bogus_url).await;
+        assert_eq!(status, 400, "expected 400 for {bogus_url}, got {err_body}");
+        assert_eq!(err_body["error"], "invalid set value 'NOPE'");
+    }
+
+    for valid_empty_set in ["FUGUE", "MUSUBI", "WCS25", "NEJ", "WCS26"] {
+        let (status, body) = get_json(&server, &format!("/api/v2/search?set={valid_empty_set}")).await;
+        assert_eq!(status, 200, "expected 200 for {valid_empty_set}, got {body}");
+        assert_eq!(body["iter"]["total"], 0);
+    }
+
+    let (status, btg_body) = get_json(&server, "/api/v2/search?set=BTG").await;
+    assert_eq!(status, 200, "btg_body: {btg_body}");
+    assert!(btg_body["iter"]["total"].as_u64().unwrap() > 0);
+}

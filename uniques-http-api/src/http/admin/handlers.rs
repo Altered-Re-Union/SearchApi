@@ -8,13 +8,19 @@ use sha2::{Digest, Sha256};
 use crate::http::ServerState;
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HelloResponse {
     pub message: &'static str,
+    pub base_version: u64,
+    pub overlay_version: u64,
 }
 
-pub async fn healthz() -> Json<HelloResponse> {
+pub async fn healthz(State(server): State<ServerState>) -> Json<HelloResponse> {
+    let snapshot = server.app.snapshot();
     Json(HelloResponse {
         message: "Hello World",
+        base_version: snapshot.base_version,
+        overlay_version: snapshot.overlay_version,
     })
 }
 

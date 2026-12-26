@@ -59,7 +59,7 @@ Filters apply across **both** branches whenever meaningful. Requesting a value t
 | Parameter | Aliases | Type / Encoding | Example | Meaning |
 | --- | --- | --- | --- | --- |
 | `faction[]` | `faction`, `factions[]`, `factions` | repeated / CSV | `faction[]=AX&faction[]=NE` | Playable factions (`AX`, `BR`, `LY`, `MU`, `OR`, `YZ`) plus neutral **`NE`** (non-unique tokens/neutral cards). `400` on unknown code. |
-| `set[]` | `set`, `cardSet[]`, `cardSet`, `edition[]`, `edition` | repeated / CSV | `edition[]=CORE,ALIZE` | Set reference codes (`CORE`, `COREKS`, `ALIZE`, …) or display codes (`BTG`, `TBF`, `WFM`, …; `BTG` expands to `CORE` + `COREKS`). Unknown codes match 0 cards. |
+| `set[]` | `set`, `cardSet[]`, `cardSet`, `edition[]`, `edition` | repeated / CSV | `edition[]=CORE,ALIZE` | Set reference codes (`CORE`, `COREKS`, `ALIZE`, `FUGUE`, `WCS25`, …) or display codes (`BTG`, `TBF`, `WFM`, `NEJ`, …; `BTG` expands to `CORE` + `COREKS`). `400` on unknown set code; valid non-unique-only sets return `200` with empty Unique results when combined with `kind=unique`. |
 | `rarity[]` | `rarity` | repeated / CSV | `rarity[]=COMMON,RARE` | `C` / `COMMON`, `R` / `RARE`, `E` / `EXALTED`, `U` / `UNIQUE` (case-insensitive). `400` on unknown rarity. |
 | `cardType[]` | `cardType`, `type[]`, `type`, `cardTypes[]` | repeated / CSV | `cardType[]=SPELL` | Card type references (`CHARACTER`, `SPELL`, `LANDMARK_PERMANENT`, `EXPEDITION_PERMANENT`, `HERO`, `TOKEN`, …). Legacy alias `PERMANENT` maps **only** to `LANDMARK_PERMANENT` (preserving historical Set 1 naming aligned with `alteredcore-website`); pass `EXPEDITION_PERMANENT` explicitly to match Expedition Permanents. |
 | `subTypes[]` | `subTypes`, `cardSubTypes[]`, `cardSubTypes` | repeated / CSV | `subTypes[]=ELEMENTAL` | Card subtype references, OR-combined across both branches. |
@@ -505,21 +505,26 @@ Response (`200 OK`; `400` on invalid `editing` or wrong-type co-constraint `idGd
 
 ## `GET /healthz`
 
-Liveness probe (`200 OK`):
+Liveness and readiness probe (`200 OK`): the port only opens once the index is loaded. Reports the active `baseVersion` and `overlayVersion`.
 
 ```json
-{ "message": "Hello World" }
+{ "message": "Hello World", "baseVersion": 1710000000, "overlayVersion": 1710000120 }
 ```
 
 ---
 
 ## `POST /internal/reload`
 
-Called by CardApi after it published an index or an overlay, so that the server does not wait for its next poll. No body; the `X-Api-Key` header carries `index.reload.api_key`.
+Called by CardApi after it published an index or an overlay, so that the server does not wait for its next poll. No body; the `X-Api-Key` header carries `index.reload.api_key`. `/internal/*` routes are excluded from CORS middleware.
+
+Optional query parameter: `wait=true` (or `wait=1`) blocks until the single serialized reload worker finishes a check pass that started **after** the request arrived (bounded by a 30s server-side timeout).
 
 | Status | Meaning |
 | --- | --- |
-| `202` | The check will run in the background. The response does not tell whether something new was found or loaded: see the logs. |
+| `202` | Default (`wait` omitted or `false`/`0`): the check will run in the background. |
+| `200` | With `?wait=true`: the triggered reload pass completed. JSON body: `{"reloaded": true, "baseVersion": <u64>, "overlayVersion": <u64>}`. |
+| `504` | With `?wait=true`: the reload pass did not finish within 30 seconds. JSON body: `{"error": "reload_timeout", "baseVersion": <u64>, "overlayVersion": <u64>}`. |
+| `400` | Invalid `wait` query parameter value |
 | `401` | Missing or wrong key |
 | `404` | No key is configured: the endpoint is disabled |
 
