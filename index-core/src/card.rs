@@ -330,6 +330,35 @@ mod tests {
     }
 
     #[test]
+    fn localized_subtype_names_preserves_translations_and_does_not_copy_english_into_missing_locales() {
+        let english_only = CardSubTypeJson {
+            reference: Some("ELEMENTAL".into()),
+            name: Some("Elemental".into()),
+            translations: None,
+        };
+        let names = localized_subtype_names(&english_only);
+        assert_eq!(names.get("en_US").map(String::as_str), Some("Elemental"));
+        assert!(!names.contains_key("fr_FR"));
+        assert!(!names.contains_key("de_DE"));
+
+        let partial = CardSubTypeJson {
+            reference: Some("ELEMENTAL".into()),
+            name: Some("Elemental".into()),
+            translations: Some(BTreeMap::from([(
+                "fr_FR".into(),
+                CardLocaleEntry {
+                    locale: Some("fr_FR".into()),
+                    name: Some("Élémentaire".into()),
+                },
+            )])),
+        };
+        let partial_names = localized_subtype_names(&partial);
+        assert_eq!(partial_names.get("en_US").map(String::as_str), Some("Elemental"));
+        assert_eq!(partial_names.get("fr_FR").map(String::as_str), Some("Élémentaire"));
+        assert!(!partial_names.contains_key("de_DE"));
+    }
+
+    #[test]
     fn family_collector_number_from_fixtures() {
         let cases = [
             ("ALT_COREKS_B_AX_06_U_5.json", "011"),
@@ -375,8 +404,6 @@ mod tests {
     }
 }
 
-const CARD_NAME_LOCALES: &[&str] = &["en_US", "fr_FR", "de_DE", "es_ES", "it_IT"];
-
 /// Localized card title for catalog / API (`name` field).
 pub fn localized_name_map(card: &CardJson) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
@@ -414,13 +441,6 @@ fn localized_subtype_names(sub: &CardSubTypeJson) -> BTreeMap<String, String> {
     if let Some(fallback) = sub.name.as_deref().filter(|s| !s.is_empty()) {
         out.entry("en_US".to_string())
             .or_insert_with(|| fallback.to_string());
-    }
-    for locale in CARD_NAME_LOCALES {
-        if !out.contains_key(*locale) {
-            if let Some(en) = out.get("en_US") {
-                out.insert(locale.to_string(), en.clone());
-            }
-        }
     }
     out
 }

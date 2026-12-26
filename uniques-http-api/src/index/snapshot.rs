@@ -79,6 +79,9 @@ impl QuerySnapshot {
             if !nu.keywords_i18n.is_empty() {
                 index.bind_effect_text_keywords(&nu.keywords_i18n);
             }
+            if !nu.subtypes_i18n.is_empty() {
+                index.apply_subtypes_i18n(&nu.subtypes_i18n);
+            }
         }
         let formats = match formats_settings.filter(|f| f.is_enabled()) {
             Some(settings) => Arc::new(load_format_index(&index, nonunique.as_ref(), settings)),
@@ -193,6 +196,43 @@ impl QuerySnapshot {
             base_version,
             overlay_version: base_version,
         }
+    }
+
+    /// Whether `code` (already uppercased) names a valid set reference or display code for
+    /// `/api/v2/search`: any set present in the loaded Unique or non-Unique indexes, any display
+    /// code alias in the loaded metadata, or any canonical set / display code in `KNOWN_SETS`
+    /// (so valid non-unique sets like `FUGUE`, `MUSUBI`, `WCS25` stay accepted even on minimal or
+    /// unique-only snapshots, while bogus unknown codes like `NOPE` are rejected with 400).
+    pub(crate) fn is_known_set_code(&self, code: &str) -> bool {
+        if self.index.set_bitmaps().by_set.contains_key(code) {
+            return true;
+        }
+        if index_core::set_code::is_known_set_or_code(code) {
+            return true;
+        }
+        if self
+            .index
+            .catalog()
+            .families
+            .iter()
+            .any(|f| f.set.code.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(code)))
+        {
+            return true;
+        }
+        if let Some(nu) = self.nonunique.as_deref() {
+            if nu.set.contains_key(code) {
+                return true;
+            }
+            if nu.prints.iter().any(|p| {
+                p.set.eq_ignore_ascii_case(code)
+                    || p.set_code
+                        .as_deref()
+                        .is_some_and(|c| c.eq_ignore_ascii_case(code))
+            }) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Hydrate one unique `CardV2` by bit index, enriched with unified-search metadata

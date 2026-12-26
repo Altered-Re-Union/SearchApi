@@ -60,6 +60,15 @@ pub fn references_for_display_code(code: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// Whether `code` (case-insensitive) matches any known set reference (e.g. `"CORE"`, `"FUGUE"`,
+/// `"WCS25"`) or product display code (e.g. `"BTG"`, `"NEJ"`) in [`KNOWN_SETS`].
+pub fn is_known_set_or_code(code: &str) -> bool {
+    let upper = code.trim().to_ascii_uppercase();
+    KNOWN_SETS
+        .iter()
+        .any(|s| s.reference == upper || s.display_code == Some(upper.as_str()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,6 +81,12 @@ mod tests {
         assert_eq!(references_for_display_code("BTG"), vec!["CORE", "COREKS"]);
         assert_eq!(references_for_display_code("nej"), vec!["FUGUE"]);
         assert!(references_for_display_code("UNKNOWN").is_empty());
+        assert!(is_known_set_or_code("CORE"));
+        assert!(is_known_set_or_code("btg"));
+        assert!(is_known_set_or_code("FUGUE"));
+        assert!(is_known_set_or_code("WCS25"));
+        assert!(is_known_set_or_code("NEJ"));
+        assert!(!is_known_set_or_code("NOPE"));
         assert!(set_release_rank("CORE").0 < set_release_rank("EOLE").0);
         assert_eq!(set_release_rank("CUSTOM").0, usize::MAX);
     }

@@ -138,6 +138,29 @@ impl UniquesIndex {
         self.keywords_i18n = Arc::new(keywords_i18n.clone());
     }
 
+    /// Merge localized subtype names (`nonunique/subtypes.json`) into every Unique family's
+    /// `card_sub_types` at base-index assembly time, matching [`Self::with_overlay`] so Unique
+    /// responses (`/api/v2/cards`, `/api/v2/search`, `/api/v2/card/{ref}`) never keep stale
+    /// English-fallback subtype labels when `nonunique/subtypes.json` provides translations.
+    pub(crate) fn apply_subtypes_i18n(
+        &mut self,
+        subtypes_i18n: &BTreeMap<String, BTreeMap<String, String>>,
+    ) {
+        if subtypes_i18n.is_empty() {
+            return;
+        }
+        for entry in &mut self.catalog.families {
+            for sub in &mut entry.card_sub_types {
+                if let Some(fresh) = subtypes_i18n
+                    .get(&sub.reference)
+                    .or_else(|| subtypes_i18n.get(&sub.reference.trim().to_ascii_uppercase()))
+                {
+                    crate::index::overlay::merge_non_empty_names(&mut sub.name, fresh);
+                }
+            }
+        }
+    }
+
     fn effect_keys_bitmap(
         entries: &[(u32, Vec<String>)],
         whole: &BTreeMap<u32, RoaringBitmap>,

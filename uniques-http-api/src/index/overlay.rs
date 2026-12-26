@@ -238,7 +238,10 @@ impl UniquesIndex {
                                 .find(|p| p.reference.eq_ignore_ascii_case(reference))
                                 .map(|p| p.name.clone())
                                 .unwrap_or_default();
-                            if let Some(fresh) = subtype_names.get(reference) {
+                            if let Some(fresh) = subtype_names
+                                .get(reference)
+                                .or_else(|| subtype_names.get(&reference.trim().to_ascii_uppercase()))
+                            {
                                 merge_non_empty_names(&mut merged, fresh);
                             }
                             if merged.is_empty() {
@@ -255,7 +258,10 @@ impl UniquesIndex {
             }
             if !replaced_subtypes && !subtype_names.is_empty() {
                 for sub in &mut entry.card_sub_types {
-                    if let Some(fresh) = subtype_names.get(&sub.reference) {
+                    if let Some(fresh) = subtype_names
+                        .get(&sub.reference)
+                        .or_else(|| subtype_names.get(&sub.reference.trim().to_ascii_uppercase()))
+                    {
                         merge_non_empty_names(&mut sub.name, fresh);
                     }
                 }
